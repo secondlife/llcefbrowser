@@ -91,6 +91,26 @@ namespace {
             IMPLEMENT_REFCOUNTING(AuthRequestTask);
     };
 
+    // See llCefBrowser::OnRenderProcessTerminated().
+    class RendererCrashReloadTask : public CefTask {
+        public:
+            explicit RendererCrashReloadTask(CefRefPtr<llCefBrowser> browser) : mBrowser(browser) {}
+
+            void Execute() override {
+                if (mBrowser) {
+                    mBrowser->ReloadAfterRendererCrash();
+                }
+            }
+
+        private:
+            CefRefPtr<llCefBrowser> mBrowser;
+            IMPLEMENT_REFCOUNTING(RendererCrashReloadTask);
+    };
+
+    constexpr int kRendererCrashFirstDelaySeconds = 2;
+    constexpr int kRendererCrashMaxDelaySeconds = 60;
+    constexpr int kRendererCrashResetSeconds = 300;
+
     // See llCefBrowser::TriggerBeginFrame()'s own comment -- reposts itself onto
     // CEF's own UI-thread task queue, mirroring cefclient's own
     // OsrRenderHandlerWin::TriggerBeginFrame() mechanism exactly. Holds a strong
@@ -589,6 +609,45 @@ void llCefBrowser::RespondToAuthRequest(int64_t requestId, bool proceed, const s
     else
     {
         callback->Cancel();
+    }
+}
+
+void llCefBrowser::OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus status,
+                                             int error_code, const CefString& error_string)
+{
+    CEF_REQUIRE_UI_THREAD();
+    if (! mCefBrowser || mCloseRequested || mRendererReloadPending)
+    {
+        return;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (mRendererCrashCount > 0 && now - mLastRendererCrash > std::chrono::seconds(kRendererCrashResetSeconds))
+    {
+        mRendererCrashCount = 0;    // stable for a good while since the last one - start over
+    }
+    mLastRendererCrash = now;
+
+    int delaySeconds = kRendererCrashFirstDelaySeconds;
+    for (int i = 0; i < mRendererCrashCount && delaySeconds < kRendererCrashMaxDelaySeconds; ++i)
+    {
+        delaySeconds *= 2;
+    }
+    delaySeconds = std::min(delaySeconds, kRendererCrashMaxDelaySeconds);
+    ++mRendererCrashCount;
+
+    mRendererReloadPending = true;
+    CefRefPtr<llCefBrowser> self(this);
+    CefPostDelayedTask(TID_UI, new RendererCrashReloadTask(self), static_cast<int64_t>(delaySeconds) * 1000);
+}
+
+void llCefBrowser::ReloadAfterRendererCrash()
+{
+    CEF_REQUIRE_UI_THREAD();
+    mRendererReloadPending = false;
+    if (mCefBrowser && ! mCloseRequested)
+    {
+        mCefBrowser->Reload();
     }
 }
 

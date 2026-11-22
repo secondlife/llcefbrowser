@@ -321,6 +321,18 @@ class llCefBrowser : public CefClient,
                            bool* no_javascript_access) override;
 
         // --- CefRequestHandler ---
+        // A crashed or killed renderer leaves a windowless browser showing its
+        // last frame forever (there is no sad-tab page in OSR mode, and nothing
+        // else restarts the renderer). Reloads the page after a short delay
+        // instead, waiting longer each time if it keeps crashing - see
+        // ReloadAfterRendererCrash().
+        void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus status,
+                                       int error_code, const CefString& error_string) override;
+
+        // Called from the delayed task OnRenderProcessTerminated() posts.
+        // Public for the same reason as TriggerBeginFrame().
+        void ReloadAfterRendererCrash();
+
         // Lets the message router cancel any pending JS queries for a frame
         // that's navigating away, and - see
         // llCefBrowserManager::SetOnCustomSchemeURLCallback - intercepts
@@ -726,6 +738,13 @@ class llCefBrowser : public CefClient,
         const bool mIsUI;
 
         bool mCloseRequested = false;
+
+        // Renderer crash recovery - see OnRenderProcessTerminated(). The delay
+        // doubles with each crash that follows the previous one within
+        // kRendererCrashResetSeconds, up to kRendererCrashMaxDelaySeconds.
+        int mRendererCrashCount = 0;
+        std::chrono::steady_clock::time_point mLastRendererCrash;
+        bool mRendererReloadPending = false;
 
         // See OnAfterCreated()'s own comment -- loaded there as a follow-up
         // LoadURL(), then cleared so it's a strictly one-shot initial
