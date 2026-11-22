@@ -392,6 +392,11 @@ class llCefBrowser : public CefClient,
         // pacing correctly.
         void RequestRepaint();
 
+        // See llCefBrowserManager::SetRepaintRate(). Restarts a running begin-frame
+        // loop at the new rate right away, so a raised rate takes effect at once
+        // rather than after one more interval at the old one.
+        void SetRepaintRate(int fps);
+
         // Mirrors cefclient's OsrRenderHandlerWin::TriggerBeginFrame() exactly
         // (see that method's own comment in llCefBrowser.cpp for the real
         // reason this exists). lastTime/delayUs are in the same units
@@ -405,7 +410,10 @@ class llCefBrowser : public CefClient,
         // meant to be called from this same .cpp's own CefTask helpers
         // (BeginFrameTimerTask here) -- llCefBrowser.h is itself an internal
         // header, not part of this library's external API surface.
-        void TriggerBeginFrame(std::chrono::steady_clock::time_point lastTime, double delayUs);
+        // generation: mBeginFrameGeneration when the loop was started -- a loop
+        // superseded by SetRepaintRate() restarting it stops at its next turn.
+        void TriggerBeginFrame(std::chrono::steady_clock::time_point lastTime, double delayUs,
+                               unsigned int generation);
 
         int GetWidth() const {
             return mWidth;
@@ -746,6 +754,16 @@ class llCefBrowser : public CefClient,
         // replica of cefclient's precisely CEF-task-queue-scheduled timing,
         // instead of an external caller polling elapsed wall-clock time).
         bool mBeginFramePending = false;
+
+        // Frames per second RequestRepaint() drives this browser at -- see
+        // SetRepaintRate(). kDefaultRepaintFps unless the app lowers it.
+        static constexpr int kDefaultRepaintFps = 60;
+        int mRepaintFps = kDefaultRepaintFps;
+
+        // Bumped each time SetRepaintRate() restarts the begin-frame loop, so the
+        // superseded loop's already-posted task stops instead of running on next to
+        // the new one.
+        unsigned int mBeginFrameGeneration = 0;
 
         // Bitmask of CEF EVENTFLAG_*_MOUSE_BUTTON values for buttons currently
         // held down, updated by SendMouseClickEvent and stamped onto every

@@ -102,12 +102,13 @@ namespace {
     class BeginFrameTimerTask : public CefTask {
         public:
             BeginFrameTimerTask(CefRefPtr<llCefBrowser> browser,
-                                 std::chrono::steady_clock::time_point lastTime, double delayUs)
-                : mBrowser(browser), mLastTime(lastTime), mDelayUs(delayUs) {}
+                                 std::chrono::steady_clock::time_point lastTime, double delayUs,
+                                 unsigned int generation)
+                : mBrowser(browser), mLastTime(lastTime), mDelayUs(delayUs), mGeneration(generation) {}
 
             void Execute() override {
                 if (mBrowser) {
-                    mBrowser->TriggerBeginFrame(mLastTime, mDelayUs);
+                    mBrowser->TriggerBeginFrame(mLastTime, mDelayUs, mGeneration);
                 }
             }
 
@@ -115,6 +116,7 @@ namespace {
             CefRefPtr<llCefBrowser> mBrowser;
             std::chrono::steady_clock::time_point mLastTime;
             double mDelayUs;
+            unsigned int mGeneration;
             IMPLEMENT_REFCOUNTING(BeginFrameTimerTask);
     };
 
@@ -1477,24 +1479,24 @@ void llCefBrowser::RequestRepaint()
         {
             return;
         }
-        static constexpr double kBeginFrameRateFps = 60.0;
-        const double delayUs = (1.0 / kBeginFrameRateFps) * 1000000.0;
+        // Once started, the loop keeps itself going at this rate however often (or
+        // rarely) this method is called again -- SetRepaintRate() is what changes it.
+        const double delayUs = 1000000.0 / mRepaintFps;
         // Default-constructed (epoch) sentinel, matching cefclient's own
         // Invalidate()->TriggerBeginFrame(0, delay_us) call: makes the first
         // offset computation huge, which TriggerBeginFrame() clamps down to
         // delayUs, giving the same "first SendExternalBeginFrame() fires
         // immediately, subsequent ones settle into the steady interval"
         // behavior cefclient itself has.
-        TriggerBeginFrame(std::chrono::steady_clock::time_point{}, delayUs);
+        TriggerBeginFrame(std::chrono::steady_clock::time_point{}, delayUs, mBeginFrameGeneration);
         return;
     }
 
     // See this method's own header comment -- rate-limited here, centrally,
     // regardless of how often or from how many places it's called.
-    static constexpr double kMaxRepaintRequestFps = 60.0;
     const auto now = std::chrono::steady_clock::now();
     if (mLastRepaintRequest.time_since_epoch().count() != 0 &&
-        now - mLastRepaintRequest < std::chrono::duration<double>(1.0 / kMaxRepaintRequestFps))
+        now - mLastRepaintRequest < std::chrono::duration<double>(1.0 / mRepaintFps))
     {
         return;
     }
@@ -1503,8 +1505,38 @@ void llCefBrowser::RequestRepaint()
     mCefBrowser->GetHost()->Invalidate(PET_VIEW);
 }
 
-void llCefBrowser::TriggerBeginFrame(std::chrono::steady_clock::time_point lastTime, double delayUs)
+void llCefBrowser::SetRepaintRate(int fps)
 {
+    if (fps <= 0)
+    {
+        fps = kDefaultRepaintFps;
+    }
+    fps = std::min(fps, kDefaultRepaintFps);
+    if (fps == mRepaintFps)
+    {
+        return;
+    }
+    mRepaintFps = fps;
+
+    if (mBeginFramePending)
+    {
+        // Restart the running loop at the new rate rather than waiting out the old
+        // interval (up to a whole second at 1fps) -- the old loop's pending task sees
+        // the generation change and stops.
+        ++mBeginFrameGeneration;
+        mBeginFramePending = false;
+        RequestRepaint();
+    }
+}
+
+void llCefBrowser::TriggerBeginFrame(std::chrono::steady_clock::time_point lastTime, double delayUs,
+                                     unsigned int generation)
+{
+    if (generation != mBeginFrameGeneration)
+    {
+        return; // superseded by SetRepaintRate() restarting the loop at a new rate
+    }
+
     // Mirrors cefclient's own OsrRenderHandlerWin::TriggerBeginFrame() as
     // closely as possible -- see RequestRepaint()'s own comment for why this
     // exists: it's the one confirmed, real mechanical difference between
@@ -1536,7 +1568,7 @@ void llCefBrowser::TriggerBeginFrame(std::chrono::steady_clock::time_point lastT
     mBeginFramePending = true;
 
     CefRefPtr<llCefBrowser> self(this);
-    CefPostDelayedTask(TID_UI, new BeginFrameTimerTask(self, now, delayUs),
+    CefPostDelayedTask(TID_UI, new BeginFrameTimerTask(self, now, delayUs, generation),
                        static_cast<int64_t>(offsetUs / 1000.0));
 
     mCefBrowser->GetHost()->SendExternalBeginFrame();

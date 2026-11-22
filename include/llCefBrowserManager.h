@@ -127,6 +127,16 @@ class llCefBrowserManager {
         // Idempotent: calling it twice in the same tick is harmless.
         void RequestRepaint(llCefBrowserHandle handle);
 
+        // How often this browser repaints, in frames per second (clamped to 1..60;
+        // 0 or less restores the default 60). With externalBeginFrameEnabled (the
+        // default), this is the rate of the begin-frame loop RequestRepaint() starts --
+        // that loop otherwise runs at a fixed 60fps for every browser, however rarely
+        // RequestRepaint() itself is called, so this is what actually lowers a
+        // background browser's real paint rate. With it off, it caps how often
+        // RequestRepaint() reaches CefBrowserHost::Invalidate() instead. Only a timer
+        // interval changes: no CEF setting is touched.
+        void SetRepaintRate(llCefBrowserHandle handle, int fps);
+
         // Pulls the newest rendered frame (tightly-packed BGRA32) if one has
         // arrived since the last successful call. Returns false (dst
         // untouched) otherwise.
