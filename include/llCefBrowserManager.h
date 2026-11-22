@@ -344,15 +344,16 @@ class llCefBrowserManager {
         // asking for (e.g. scheme "basic", realm "My Realm") - typically
         // shown to the user in a credentials prompt alongside host:port.
         //
-        // CEF invokes this one on its own IO thread rather than the UI
-        // thread, unlike every other callback in this API - but this call
-        // itself is notify-only (no out-params, no return value): same
-        // asynchronous shape as SetOnFileDialogCallback, since answering
-        // this usually means a real human typing credentials, which can't
-        // happen inline on CEF's IO thread. Call RespondToAuthRequest with
-        // the same requestId once you have an answer - inline before
-        // returning from this callback if you genuinely can, or later, e.g.
-        // once your own credentials-prompt UI closes.
+        // CEF asks for credentials on its own IO thread, but this callback is
+        // always invoked on the UI thread, like every other callback in this
+        // API (the request is forwarded there), so it can safely touch the
+        // same state as the others. Notify-only (no out-params, no return
+        // value): same asynchronous shape as SetOnFileDialogCallback, since
+        // answering this usually means a real human typing credentials. Call
+        // RespondToAuthRequest with the same requestId once you have an
+        // answer - inline before returning from this callback if you
+        // genuinely can, or later, e.g. once your own credentials-prompt UI
+        // closes.
         void SetOnAuthRequestCallback(llCefBrowserHandle handle, std::function<void(int64_t requestId, const std::string& originUrl, const std::string& host, int port, const std::string& realm, const std::string& scheme, bool isProxy)> callback);
 
         // Completes a pending auth request from SetOnAuthRequestCallback.

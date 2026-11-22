@@ -62,6 +62,35 @@ namespace {
             IMPLEMENT_REFCOUNTING(InvalidateTask);
     };
 
+    // Runs the app's auth-request callback on the UI thread - see
+    // llCefBrowser::GetAuthCredentials().
+    class AuthRequestTask : public CefTask {
+        public:
+            using Callback = std::function<void(int64_t, const std::string&, const std::string&, int,
+                                                const std::string&, const std::string&, bool)>;
+
+            AuthRequestTask(Callback callback, int64_t requestId, std::string originUrl, std::string host,
+                            int port, std::string realm, std::string scheme, bool isProxy)
+                : mCallback(std::move(callback)), mRequestId(requestId), mOriginUrl(std::move(originUrl)),
+                  mHost(std::move(host)), mPort(port), mRealm(std::move(realm)), mScheme(std::move(scheme)),
+                  mIsProxy(isProxy) {}
+
+            void Execute() override {
+                mCallback(mRequestId, mOriginUrl, mHost, mPort, mRealm, mScheme, mIsProxy);
+            }
+
+        private:
+            Callback mCallback;
+            int64_t mRequestId;
+            std::string mOriginUrl;
+            std::string mHost;
+            int mPort;
+            std::string mRealm;
+            std::string mScheme;
+            bool mIsProxy;
+            IMPLEMENT_REFCOUNTING(AuthRequestTask);
+    };
+
     // See llCefBrowser::TriggerBeginFrame()'s own comment -- reposts itself onto
     // CEF's own UI-thread task queue, mirroring cefclient's own
     // OsrRenderHandlerWin::TriggerBeginFrame() mechanism exactly. Holds a strong
@@ -521,8 +550,18 @@ bool llCefBrowser::GetAuthCredentials(CefRefPtr<CefBrowser> browser, const CefSt
         mPendingAuthRequests[requestId] = callback;
     }
 
-    onAuthRequest(requestId, originUrl.ToString(), host.ToString(), port,
-                  realm.ToString(), scheme.ToString(), isProxy);
+    // Posted to the UI thread rather than called here: every other callback
+    // runs on the UI thread, and apps rely on that - SLCefProducer's handler
+    // sends the request over the same single-writer llshmframe command ring
+    // its UI-thread callbacks and main loop write to, and reads a Slot the
+    // main loop can free at any time. If the post fails (UI thread already
+    // shutting down), cancel rather than leave the request hanging.
+    if (! CefPostTask(TID_UI, new AuthRequestTask(std::move(onAuthRequest), requestId, originUrl.ToString(),
+                                                  host.ToString(), port, realm.ToString(), scheme.ToString(),
+                                                  isProxy)))
+    {
+        RespondToAuthRequest(requestId, false, std::string(), std::string());
+    }
     return true;  // we're handling this ourselves, resolved later via RespondToAuthRequest
 }
 

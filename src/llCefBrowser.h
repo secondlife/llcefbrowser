@@ -339,7 +339,8 @@ class llCefBrowser : public CefClient,
         // real human to type credentials, which can't happen inline on CEF's
         // IO thread, so the CefAuthCallback is held in mPendingAuthRequests
         // until a later RespondToAuthRequest() call (from the app's own
-        // thread) resolves it.
+        // thread) resolves it. The app's callback itself is posted to the UI
+        // thread rather than called here - see the definition.
         bool GetAuthCredentials(CefRefPtr<CefBrowser> browser, const CefString& originUrl,
                                 bool isProxy, const CefString& host, int port,
                                 const CefString& realm, const CefString& scheme,
