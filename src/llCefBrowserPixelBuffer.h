@@ -93,6 +93,20 @@ class llCefBrowserPixelBuffer {
             return true;
         }
 
+        // Copies the most recently written frame whether or not CopyLatest() has
+        // already handed it out, leaving the dirty flag alone. Returns false (dst
+        // untouched) if nothing has been written yet.
+        bool Peek(std::vector<uint8_t>& dst, int& w, int& h) const {
+            std::lock_guard<std::mutex> lock(mMutex);
+            if (mFront.empty()) {
+                return false;
+            }
+            dst = mFront;
+            w = mWidth;
+            h = mHeight;
+            return true;
+        }
+
         int Width() const {
             return mWidth;
         }

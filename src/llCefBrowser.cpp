@@ -181,13 +181,8 @@ void llCefBrowser::OnPaint(CefRefPtr<CefBrowser> browser,
     // roughly doubling that cost for the overwhelmingly common no-popup
     // case. See the Viewer-side investigation notes for the full trace.
     //
-    // Trade-off: mViewBuffer can now be one PET_VIEW paint stale at the
-    // exact instant a popup first appears (OnPopupShow(true) carries no
-    // pixel buffer of its own to seed it with), rather than always being
-    // continuously current. In practice a popup's own appearance (focus/
-    // hover entering it) all but always triggers its own PET_VIEW paint in
-    // the same or immediately following tick, so this self-corrects within
-    // a frame or two; accepted as a non-issue for a transient overlay.
+    // OnPopupShow(true) seeds mViewBuffer from the last frame written, since
+    // it is not kept current while no popup is visible.
     if (mPopupVisible)
     {
         const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
@@ -222,16 +217,49 @@ void llCefBrowser::OnPaint(CefRefPtr<CefBrowser> browser,
 void llCefBrowser::OnPopupShow(CefRefPtr<CefBrowser> browser, bool show)
 {
     CEF_REQUIRE_UI_THREAD();
-    mPopupVisible = show;
-    if (! show)
+    if (show)
     {
-        // The next PET_VIEW repaint (which CEF triggers itself once the
-        // popup closes) will naturally show a popup-free frame via the
-        // direct WriteFrame() path above, now that mPopupVisible is false
-        // - nothing further to do here.
-        mPopupBuffer.clear();
-        mPopupWidth = 0;
-        mPopupHeight = 0;
+        if (! mPopupVisible)
+        {
+            // mViewBuffer is only kept current while a popup is visible (see
+            // OnPaint()), so whatever it holds now is the page as it was when the
+            // previous popup closed - possibly long ago. Seed it with the last frame
+            // written instead (popup-free, since no popup was showing), so the
+            // popup's first PET_POPUP paint isn't composited onto stale content if
+            // no PET_VIEW repaint happens to arrive first.
+            if (! mPixels.Peek(mViewBuffer, mViewBufferWidth, mViewBufferHeight))
+            {
+                mViewBuffer.clear();
+                mViewBufferWidth = 0;
+                mViewBufferHeight = 0;
+            }
+        }
+        mPopupVisible = true;
+        return;
+    }
+
+    const bool wasVisible = mPopupVisible;
+    mPopupVisible = false;
+    mPopupBuffer.clear();
+    mPopupWidth = 0;
+    mPopupHeight = 0;
+
+    if (wasVisible)
+    {
+        // The last frame written still has the popup composited into it, and CEF
+        // does not reliably repaint the view once a popup closes - on a page with
+        // nothing else changing, the closed dropdown stayed on screen until
+        // something else repainted. mViewBuffer is the current page without the
+        // popup (kept up to date while it was visible), so put that back right
+        // away, and ask CEF for a fresh view paint as well (as cefclient does).
+        if (! mViewBuffer.empty())
+        {
+            WriteFrame(mViewBuffer.data(), mViewBufferWidth, mViewBufferHeight);
+        }
+        if (browser)
+        {
+            browser->GetHost()->Invalidate(PET_VIEW);
+        }
     }
 }
 
@@ -245,7 +273,12 @@ void llCefBrowser::OnPopupSize(CefRefPtr<CefBrowser> browser, const CefRect& rec
 
     // CEF reports where the popup would ideally sit, not necessarily a
     // position that keeps it fully inside the view - clamp the origin so
-    // compositing later never writes past the view buffer's edge.
+    // the popup stays inside the view (CompositePopup() clips against the
+    // view buffer's actual size on top of this). Clamped against the view
+    // size, not mViewBufferWidth/mViewBufferHeight: those only track
+    // frames painted while a popup is visible, so on a browser's first popup
+    // they are still 0 here, which pinned the popup to the view's top-left
+    // corner.
     int x = rect.x;
     int y = rect.y;
     if (x < 0)
@@ -256,13 +289,13 @@ void llCefBrowser::OnPopupSize(CefRefPtr<CefBrowser> browser, const CefRect& rec
     {
         y = 0;
     }
-    if (x + rect.width > mViewBufferWidth)
+    if (x + rect.width > mWidth)
     {
-        x = mViewBufferWidth - rect.width;
+        x = mWidth - rect.width;
     }
-    if (y + rect.height > mViewBufferHeight)
+    if (y + rect.height > mHeight)
     {
-        y = mViewBufferHeight - rect.height;
+        y = mHeight - rect.height;
     }
     if (x < 0)
     {
