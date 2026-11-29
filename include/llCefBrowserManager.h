@@ -440,6 +440,16 @@ class llCefBrowserManager {
         // display its own default dialog.
         void SetOnBeforeUnloadCallback(llCefBrowserHandle handle, std::function<bool(const std::string& messageText, bool isReload)> callback);
 
+        // Fired on the UI thread when the main frame is about to navigate
+        // (CefRequestHandler::OnBeforeBrowse), with the target URL, whether the
+        // navigation was started by a user gesture (e.g. a click) rather than by
+        // the page itself, and whether it is a redirect. Notification only: the
+        // navigation always proceeds. Not fired for iframes, or for URLs that
+        // SetOnCustomSchemeURLCallback intercepts (those are cancelled and go to
+        // that callback instead). Overwrites any previously registered callback
+        // for this handle; pass nullptr to unregister.
+        void SetOnBeforeBrowseCallback(llCefBrowserHandle handle, std::function<void(const std::string& url, bool userGesture, bool isRedirect)> callback);
+
         // Fired on the UI thread when the page's render process terminates
         // unexpectedly (crashed, was killed, ran out of memory, ...), from
         // CefRequestHandler::OnRenderProcessTerminated. status is a

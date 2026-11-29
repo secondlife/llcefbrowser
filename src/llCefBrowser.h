@@ -341,7 +341,8 @@ class llCefBrowser : public CefClient,
         // navigation to a small, hardcoded set of recognized non-http(s) URL
         // schemes (e.g. "secondlife://"), firing that callback and returning
         // true (stop following the link) instead of letting CEF attempt to
-        // load it.
+        // load it. Every other main-frame navigation is reported through
+        // llCefBrowserManager::SetOnBeforeBrowseCallback and allowed.
         bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                             CefRefPtr<CefRequest> request, bool userGesture,
                             bool isRedirect) override;
@@ -707,6 +708,11 @@ class llCefBrowser : public CefClient,
             mOnBeforeUnload = std::move(callback);
         }
 
+        // See llCefBrowserManager::SetOnBeforeBrowseCallback.
+        void SetOnBeforeBrowseCallback(std::function<void(const std::string&, bool, bool)> callback) {
+            mOnBeforeBrowse = std::move(callback);
+        }
+
         // See llCefBrowserManager::SetOnRenderProcessTerminatedCallback.
         void SetOnRenderProcessTerminatedCallback(std::function<void(int, int)> callback) {
             mOnRenderProcessTerminated = std::move(callback);
@@ -944,6 +950,8 @@ class llCefBrowser : public CefClient,
 
         std::function<bool(const std::string&, llCefJSDialogType, const std::string&, const std::string&)> mOnJSDialog;
         std::function<bool(const std::string&, bool)> mOnBeforeUnload;
+        // (url, userGesture, isRedirect) - see llCefBrowserManager::SetOnBeforeBrowseCallback.
+        std::function<void(const std::string&, bool, bool)> mOnBeforeBrowse;
         // (status, errorCode) - see llCefBrowserManager::SetOnRenderProcessTerminatedCallback.
         std::function<void(int, int)> mOnRenderProcessTerminated;
 

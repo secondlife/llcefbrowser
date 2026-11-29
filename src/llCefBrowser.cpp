@@ -512,6 +512,14 @@ bool llCefBrowser::OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFr
         return true;  // stop CEF from following this link
     }
 
+    // Main-frame navigations of our own browser only (not iframes, not the
+    // DevTools browser that shares this client). Notification only - the
+    // navigation always goes ahead.
+    if (mOnBeforeBrowse && frame && frame->IsMain() && mCefBrowser && browser->IsSame(mCefBrowser))
+    {
+        mOnBeforeBrowse(url, userGesture, isRedirect);
+    }
+
     return false;  // don't block navigation
 }
 

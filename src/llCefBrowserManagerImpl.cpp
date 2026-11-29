@@ -825,6 +825,14 @@ void llCefBrowserManagerImpl::SetOnBeforeUnloadCallback(llCefBrowserHandle handl
     }
 }
 
+void llCefBrowserManagerImpl::SetOnBeforeBrowseCallback(llCefBrowserHandle handle, std::function<void(const std::string&, bool, bool)> callback)
+{
+    if (llCefBrowser* b = Get(handle))
+    {
+        b->SetOnBeforeBrowseCallback(std::move(callback));
+    }
+}
+
 void llCefBrowserManagerImpl::SetOnRenderProcessTerminatedCallback(llCefBrowserHandle handle, std::function<void(int, int)> callback)
 {
     if (llCefBrowser* b = Get(handle))
