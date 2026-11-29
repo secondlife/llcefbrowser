@@ -63,24 +63,21 @@ namespace {
     };
 
     // Runs the app's auth-request callback on the UI thread - see
-    // llCefBrowser::GetAuthCredentials().
+    // llCefBrowser::GetAuthCredentials() and DispatchAuthRequest().
     class AuthRequestTask : public CefTask {
         public:
-            using Callback = std::function<void(int64_t, const std::string&, const std::string&, int,
-                                                const std::string&, const std::string&, bool)>;
-
-            AuthRequestTask(Callback callback, int64_t requestId, std::string originUrl, std::string host,
-                            int port, std::string realm, std::string scheme, bool isProxy)
-                : mCallback(std::move(callback)), mRequestId(requestId), mOriginUrl(std::move(originUrl)),
+            AuthRequestTask(CefRefPtr<llCefBrowser> browser, int64_t requestId, std::string originUrl,
+                            std::string host, int port, std::string realm, std::string scheme, bool isProxy)
+                : mBrowser(browser), mRequestId(requestId), mOriginUrl(std::move(originUrl)),
                   mHost(std::move(host)), mPort(port), mRealm(std::move(realm)), mScheme(std::move(scheme)),
                   mIsProxy(isProxy) {}
 
             void Execute() override {
-                mCallback(mRequestId, mOriginUrl, mHost, mPort, mRealm, mScheme, mIsProxy);
+                mBrowser->DispatchAuthRequest(mRequestId, mOriginUrl, mHost, mPort, mRealm, mScheme, mIsProxy);
             }
 
         private:
-            Callback mCallback;
+            CefRefPtr<llCefBrowser> mBrowser;
             int64_t mRequestId;
             std::string mOriginUrl;
             std::string mHost;
@@ -640,13 +637,35 @@ bool llCefBrowser::GetAuthCredentials(CefRefPtr<CefBrowser> browser, const CefSt
     // its UI-thread callbacks and main loop write to, and reads a Slot the
     // main loop can free at any time. If the post fails (UI thread already
     // shutting down), cancel rather than leave the request hanging.
-    if (! CefPostTask(TID_UI, new AuthRequestTask(std::move(onAuthRequest), requestId, originUrl.ToString(),
-                                                  host.ToString(), port, realm.ToString(), scheme.ToString(),
-                                                  isProxy)))
+    CefRefPtr<llCefBrowser> self(this);
+    if (! CefPostTask(TID_UI, new AuthRequestTask(self, requestId, originUrl.ToString(), host.ToString(), port,
+                                                  realm.ToString(), scheme.ToString(), isProxy)))
     {
         RespondToAuthRequest(requestId, false, std::string(), std::string());
     }
     return true;  // we're handling this ourselves, resolved later via RespondToAuthRequest
+}
+
+void llCefBrowser::DispatchAuthRequest(int64_t requestId, const std::string& originUrl, const std::string& host,
+                                       int port, const std::string& realm, const std::string& scheme, bool isProxy)
+{
+    CEF_REQUIRE_UI_THREAD();
+
+    // The browser may have been closed, or the callback unregistered, while
+    // the task was queued - the app may already have forgotten this handle,
+    // so cancel the request instead of reporting it.
+    std::function<void(int64_t, const std::string&, const std::string&, int, const std::string&, const std::string&, bool)> onAuthRequest;
+    {
+        std::lock_guard<std::mutex> lock(mOnAuthRequestMutex);
+        onAuthRequest = mOnAuthRequest;
+    }
+    if (! mCefBrowser || mCloseRequested || ! onAuthRequest)
+    {
+        RespondToAuthRequest(requestId, false, std::string(), std::string());
+        return;
+    }
+
+    onAuthRequest(requestId, originUrl, host, port, realm, scheme, isProxy);
 }
 
 void llCefBrowser::RespondToAuthRequest(int64_t requestId, bool proceed, const std::string& username,

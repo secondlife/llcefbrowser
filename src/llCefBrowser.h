@@ -367,6 +367,13 @@ class llCefBrowser : public CefClient,
                                 const CefString& realm, const CefString& scheme,
                                 CefRefPtr<CefAuthCallback> callback) override;
 
+        // Invoked on the UI thread by the task GetAuthCredentials() posts: calls
+        // the app's auth-request callback, or cancels the request if the browser
+        // has been closed or the callback unregistered in the meantime. Public
+        // for the same reason as TriggerBeginFrame().
+        void DispatchAuthRequest(int64_t requestId, const std::string& originUrl, const std::string& host,
+                                 int port, const std::string& realm, const std::string& scheme, bool isProxy);
+
         // See llCefBrowserManager::RespondToAuthRequest.
         void RespondToAuthRequest(int64_t requestId, bool proceed, const std::string& username,
                                    const std::string& password);
