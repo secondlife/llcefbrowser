@@ -64,6 +64,16 @@ struct llCefRect
     int height = 0;
 };
 
+// State of a file download, reported by
+// llCefBrowserManager::SetOnDownloadUpdatedCallback.
+enum class llCefDownloadState
+{
+    InProgress,
+    Complete,
+    Cancelled,
+    Failed
+};
+
 // CEF-free stand-in for cef_mouse_button_type_t, used by
 // llCefBrowserManager::SendMouseClickEvent so callers never need a CEF
 // header just to report which button was pressed.

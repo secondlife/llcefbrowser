@@ -1300,6 +1300,49 @@ bool llCefBrowser::OnBeforeDownload(CefRefPtr<CefBrowser> browser, CefRefPtr<Cef
     return true;
 }
 
+void llCefBrowser::OnDownloadUpdated(CefRefPtr<CefBrowser> browser, CefRefPtr<CefDownloadItem> downloadItem,
+                                     CefRefPtr<CefDownloadItemCallback> callback)
+{
+    CEF_REQUIRE_UI_THREAD();
+
+    llCefDownloadState state;
+    if (downloadItem->IsInProgress())
+    {
+        state = llCefDownloadState::InProgress;
+    }
+    else if (downloadItem->IsComplete())
+    {
+        state = llCefDownloadState::Complete;
+    }
+    else if (downloadItem->IsCanceled())
+    {
+        state = llCefDownloadState::Cancelled;
+    }
+    else if (downloadItem->IsInterrupted())
+    {
+        state = llCefDownloadState::Failed;
+    }
+    else
+    {
+        return;  // not started yet - nothing to report
+    }
+
+    const uint32_t id = downloadItem->GetId();
+    const std::string fullPath = downloadItem->GetFullPath().ToString();
+
+    auto it = mDownloads.find(id);
+    const bool changed = (it == mDownloads.end() || it->second.state != state || it->second.fullPath != fullPath);
+    // Kept after a download ends too (one small entry per download for the
+    // life of the browser), so a repeated final update isn't reported twice;
+    // an interrupted download that CEF resumes is reported as InProgress again.
+    mDownloads[id] = DownloadInfo{state, fullPath};
+
+    if (changed && mOnDownloadUpdated)
+    {
+        mOnDownloadUpdated(fullPath, state);
+    }
+}
+
 bool llCefBrowser::OnFileDialog(CefRefPtr<CefBrowser> browser, FileDialogMode mode,
                                 const CefString& title, const CefString& defaultFilePath,
                                 const std::vector<CefString>& acceptFilters,

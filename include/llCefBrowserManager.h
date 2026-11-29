@@ -440,6 +440,17 @@ class llCefBrowserManager {
         // display its own default dialog.
         void SetOnBeforeUnloadCallback(llCefBrowserHandle handle, std::function<bool(const std::string& messageText, bool isReload)> callback);
 
+        // Fired on the UI thread as a file download progresses
+        // (CefDownloadHandler::OnDownloadUpdated): with InProgress once the
+        // download is under way (and again if its destination path becomes
+        // known or changes), then once with Complete, Cancelled or Failed when
+        // it ends. fullPath is where the file is being saved - empty if no path
+        // was chosen yet (e.g. the user cancelled the save dialog that
+        // SetOnFileDialogCallback showed). Only state changes are reported, not
+        // every progress update. Overwrites any previously registered callback
+        // for this handle; pass nullptr to unregister.
+        void SetOnDownloadUpdatedCallback(llCefBrowserHandle handle, std::function<void(const std::string& fullPath, llCefDownloadState state)> callback);
+
         // Fired on the UI thread when the main frame is about to navigate
         // (CefRequestHandler::OnBeforeBrowse), with the target URL, whether the
         // navigation was started by a user gesture (e.g. a click) rather than by

@@ -289,6 +289,12 @@ class llCefBrowser : public CefClient,
                               const CefString& suggestedName,
                               CefRefPtr<CefBeforeDownloadCallback> callback) override;
 
+        // See llCefBrowserManager::SetOnDownloadUpdatedCallback. Reports state
+        // changes only (tracked per download id in mDownloads), not every
+        // progress update CEF sends.
+        void OnDownloadUpdated(CefRefPtr<CefBrowser> browser, CefRefPtr<CefDownloadItem> downloadItem,
+                               CefRefPtr<CefDownloadItemCallback> callback) override;
+
         // --- CefJSDialogHandler ---
         // See llCefBrowserManager::SetOnJSDialogCallback. Unlike OnFileDialog,
         // this never takes over rendering a custom dialog - always returns
@@ -708,6 +714,11 @@ class llCefBrowser : public CefClient,
             mOnBeforeUnload = std::move(callback);
         }
 
+        // See llCefBrowserManager::SetOnDownloadUpdatedCallback.
+        void SetOnDownloadUpdatedCallback(std::function<void(const std::string&, llCefDownloadState)> callback) {
+            mOnDownloadUpdated = std::move(callback);
+        }
+
         // See llCefBrowserManager::SetOnBeforeBrowseCallback.
         void SetOnBeforeBrowseCallback(std::function<void(const std::string&, bool, bool)> callback) {
             mOnBeforeBrowse = std::move(callback);
@@ -950,6 +961,16 @@ class llCefBrowser : public CefClient,
 
         std::function<bool(const std::string&, llCefJSDialogType, const std::string&, const std::string&)> mOnJSDialog;
         std::function<bool(const std::string&, bool)> mOnBeforeUnload;
+        // (fullPath, state) - see llCefBrowserManager::SetOnDownloadUpdatedCallback.
+        std::function<void(const std::string&, llCefDownloadState)> mOnDownloadUpdated;
+
+        // Last state and path reported for each download, keyed by CefDownloadItem::GetId() - see OnDownloadUpdated().
+        struct DownloadInfo
+        {
+            llCefDownloadState state;
+            std::string fullPath;
+        };
+        std::unordered_map<uint32_t, DownloadInfo> mDownloads;
         // (url, userGesture, isRedirect) - see llCefBrowserManager::SetOnBeforeBrowseCallback.
         std::function<void(const std::string&, bool, bool)> mOnBeforeBrowse;
         // (status, errorCode) - see llCefBrowserManager::SetOnRenderProcessTerminatedCallback.
