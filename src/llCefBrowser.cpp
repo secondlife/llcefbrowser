@@ -204,6 +204,15 @@ void llCefBrowser::OnPaint(CefRefPtr<CefBrowser> browser,
     CEF_REQUIRE_UI_THREAD();
     if (type == PET_POPUP)
     {
+        if (! mPopupVisible)
+        {
+            // A popup paint can still arrive after OnPopupShow(false). Keeping
+            // it would leave a stale popup in mPopupBuffer, composited onto the
+            // page as soon as the next popup is shown and before that popup's
+            // own first paint arrives.
+            return;
+        }
+
         const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
         const uint8_t* src = static_cast<const uint8_t*>(buffer);
         mPopupBuffer.assign(src, src + bytes);
