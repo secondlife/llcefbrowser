@@ -456,9 +456,10 @@ class llCefBrowser : public CefClient,
         // the timeout, this re-issues the resize request.
         void CheckResizeWatchdog();
 
-        // Pulls the newest frame if one has arrived since the last call.
-        bool CopyLatestFrame(std::vector<uint8_t>& dst, int& w, int& h) {
-            return mPixels.CopyLatest(dst, w, h);
+        // Pulls the newest frame if one has arrived since the last call - see
+        // llCefBrowserManager::CopyLatestFrame for what dirty reports.
+        bool CopyLatestFrame(std::vector<uint8_t>& dst, int& w, int& h, llCefRect* dirty) {
+            return mPixels.CopyLatest(dst, w, h, dirty);
         }
 
         // Navigation transport controls - see llCefBrowserManager's methods
@@ -831,11 +832,18 @@ class llCefBrowser : public CefClient,
         int mPopupWidth = 0;
         int mPopupHeight = 0;
 
+        // Where CompositePopup() last drew the popup (clipped to the view), so
+        // the area it leaves when it moves, shrinks or closes is reported as
+        // changed too. Empty when no popup is drawn in the last frame written.
+        llCefRect mLastPopupRect;
+
         // Composites mPopupBuffer onto a copy of mViewBuffer at
         // (mPopupX, mPopupY) and writes the result to mPixels. Called after
         // whichever of the two buffers just changed, as long as the popup is
         // currently shown.
-        void CompositePopup();
+        // viewChanged: the part of mViewBuffer that changed since the last
+        // frame written (empty for a popup-only update), or nullptr if unknown.
+        void CompositePopup(const llCefRect* viewChanged);
 
         // Null if the underlying CefBrowser doesn't exist yet or there's no
         // currently focused frame - used by the edit commands above.
@@ -861,7 +869,8 @@ class llCefBrowser : public CefClient,
         // notifies the same way without duplicating the "fire it" logic at
         // each call site.
         std::function<void()> mOnPageChanged;
-        void WriteFrame(const void* buffer, int w, int h);
+        // changed: see llCefBrowserPixelBuffer::Write().
+        void WriteFrame(const void* buffer, int w, int h, const llCefRect* changed);
 
         std::function<void(llCefCursorType)> mOnCursorChanged;
         std::function<void(const std::string&)> mOnAddressChange;

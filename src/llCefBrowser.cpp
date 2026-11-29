@@ -140,6 +140,25 @@ namespace {
             IMPLEMENT_REFCOUNTING(BeginFrameTimerTask);
     };
 
+    // The smallest rectangle covering both a and b; an empty rectangle
+    // (width or height <= 0) covers nothing.
+    llCefRect UnionRect(const llCefRect& a, const llCefRect& b)
+    {
+        if (a.width <= 0 || a.height <= 0)
+        {
+            return b;
+        }
+        if (b.width <= 0 || b.height <= 0)
+        {
+            return a;
+        }
+        const int left = std::min(a.x, b.x);
+        const int top = std::min(a.y, b.y);
+        const int right = std::max(a.x + a.width, b.x + b.width);
+        const int bottom = std::max(a.y + a.height, b.y + b.height);
+        return llCefRect{left, top, right - left, bottom - top};
+    }
+
 }  // namespace
 
 llCefBrowser::llCefBrowser(llCefBrowserHandle handle, int width, int height, llCefBrowserManagerImpl* manager,
@@ -221,10 +240,22 @@ void llCefBrowser::OnPaint(CefRefPtr<CefBrowser> browser,
 
         if (mPopupVisible && ! mViewBuffer.empty())
         {
-            CompositePopup();
+            // Only the popup's own area changes - the page under it doesn't.
+            const llCefRect nothing;
+            CompositePopup(&nothing);
         }
         return;
     }
+
+    // The union of the rectangles CEF repainted, reported through
+    // CopyLatestFrame(). An empty list (not expected from CEF) counts as
+    // the whole view.
+    llCefRect viewChanged;
+    for (const CefRect& r : dirtyRects)
+    {
+        viewChanged = UnionRect(viewChanged, llCefRect{r.x, r.y, r.width, r.height});
+    }
+    const llCefRect* changed = dirtyRects.empty() ? nullptr : &viewChanged;
 
     // PET_VIEW: buffer is always the full current frame at width x height,
     // regardless of what dirtyRects reports changed.
@@ -253,16 +284,16 @@ void llCefBrowser::OnPaint(CefRefPtr<CefBrowser> browser,
 
         if (! mPopupBuffer.empty())
         {
-            CompositePopup();
+            CompositePopup(changed);
         }
         else
         {
-            WriteFrame(buffer, width, height);
+            WriteFrame(buffer, width, height, changed);
         }
     }
     else
     {
-        WriteFrame(buffer, width, height);
+        WriteFrame(buffer, width, height, changed);
     }
 
     if (width == mPendingWidth && height == mPendingHeight)
@@ -312,10 +343,12 @@ void llCefBrowser::OnPopupShow(CefRefPtr<CefBrowser> browser, bool show)
         // something else repainted. mViewBuffer is the current page without the
         // popup (kept up to date while it was visible), so put that back right
         // away, and ask CEF for a fresh view paint as well (as cefclient does).
+        // Only where the popup was drawn differs from the last frame written.
         if (! mViewBuffer.empty())
         {
-            WriteFrame(mViewBuffer.data(), mViewBufferWidth, mViewBufferHeight);
+            WriteFrame(mViewBuffer.data(), mViewBufferWidth, mViewBufferHeight, &mLastPopupRect);
         }
+        mLastPopupRect = llCefRect{};
         if (browser)
         {
             browser->GetHost()->Invalidate(PET_VIEW);
@@ -370,7 +403,7 @@ void llCefBrowser::OnPopupSize(CefRefPtr<CefBrowser> browser, const CefRect& rec
     mPopupY = y;
 }
 
-void llCefBrowser::CompositePopup()
+void llCefBrowser::CompositePopup(const llCefRect* viewChanged)
 {
     std::vector<uint8_t> composited = mViewBuffer;
 
@@ -393,12 +426,24 @@ void llCefBrowser::CompositePopup()
         }
     }
 
-    WriteFrame(composited.data(), mViewBufferWidth, mViewBufferHeight);
+    // What changed since the last frame written: whatever the page itself
+    // repainted, plus where the popup is now and where it was last drawn (it
+    // may have moved or shrunk since).
+    const llCefRect popupRect = (copyWidth > 0 && copyHeight > 0) ?
+                                llCefRect{mPopupX, mPopupY, copyWidth, copyHeight} : llCefRect{};
+    llCefRect changed;
+    if (viewChanged)
+    {
+        changed = UnionRect(UnionRect(*viewChanged, popupRect), mLastPopupRect);
+    }
+    mLastPopupRect = popupRect;
+
+    WriteFrame(composited.data(), mViewBufferWidth, mViewBufferHeight, viewChanged ? &changed : nullptr);
 }
 
-void llCefBrowser::WriteFrame(const void* buffer, int w, int h)
+void llCefBrowser::WriteFrame(const void* buffer, int w, int h, const llCefRect* changed)
 {
-    mPixels.Write(buffer, w, h);
+    mPixels.Write(buffer, w, h, changed);
     if (mOnPageChanged)
     {
         mOnPageChanged();

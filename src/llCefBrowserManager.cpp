@@ -114,9 +114,10 @@ void llCefBrowserManager::SetHidden(llCefBrowserHandle handle, bool hidden)
     mImpl->SetHidden(handle, hidden);
 }
 
-bool llCefBrowserManager::CopyLatestFrame(llCefBrowserHandle handle, std::vector<uint8_t>& dst, int& w, int& h)
+bool llCefBrowserManager::CopyLatestFrame(llCefBrowserHandle handle, std::vector<uint8_t>& dst, int& w, int& h,
+                                          llCefRect* dirty)
 {
-    return mImpl->CopyLatestFrame(handle, dst, w, h);
+    return mImpl->CopyLatestFrame(handle, dst, w, h, dirty);
 }
 
 bool llCefBrowserManager::CanGoBack(llCefBrowserHandle handle) const

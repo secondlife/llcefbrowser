@@ -152,7 +152,17 @@ class llCefBrowserManager {
         // Pulls the newest rendered frame (tightly-packed BGRA32) if one has
         // arrived since the last successful call. Returns false (dst
         // untouched) otherwise.
-        bool CopyLatestFrame(llCefBrowserHandle handle, std::vector<uint8_t>& dst, int& w, int& h);
+        //
+        // dirty (optional): set to the union of the rectangles CEF painted since
+        // this browser's previous successful CopyLatestFrame(), in frame pixels
+        // (origin top-left) - so an application that keeps its own copy of the
+        // previous frame (e.g. a texture) only needs to update that part. It is
+        // the whole frame for the first frame, after a size change, or whenever
+        // the changed area isn't known, and empty (width/height 0) when frames
+        // were produced but no pixels changed. dst always receives the whole
+        // frame regardless. Left untouched when this returns false.
+        bool CopyLatestFrame(llCefBrowserHandle handle, std::vector<uint8_t>& dst, int& w, int& h,
+                             llCefRect* dirty = nullptr);
 
         // Navigation transport controls, mirroring CefBrowser's own
         // CanGoBack/GoBack/CanGoForward/GoForward/IsLoading/Reload/
