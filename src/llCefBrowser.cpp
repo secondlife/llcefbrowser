@@ -118,20 +118,17 @@ namespace {
     // protect against here.
     class BeginFrameTimerTask : public CefTask {
         public:
-            BeginFrameTimerTask(CefRefPtr<llCefBrowser> browser,
-                                 std::chrono::steady_clock::time_point lastTime, double delayUs,
-                                 unsigned int generation)
-                : mBrowser(browser), mLastTime(lastTime), mDelayUs(delayUs), mGeneration(generation) {}
+            BeginFrameTimerTask(CefRefPtr<llCefBrowser> browser, double delayUs, unsigned int generation)
+                : mBrowser(browser), mDelayUs(delayUs), mGeneration(generation) {}
 
             void Execute() override {
                 if (mBrowser) {
-                    mBrowser->TriggerBeginFrame(mLastTime, mDelayUs, mGeneration);
+                    mBrowser->TriggerBeginFrame(mDelayUs, mGeneration);
                 }
             }
 
         private:
             CefRefPtr<llCefBrowser> mBrowser;
-            std::chrono::steady_clock::time_point mLastTime;
             double mDelayUs;
             unsigned int mGeneration;
             IMPLEMENT_REFCOUNTING(BeginFrameTimerTask);
@@ -1687,13 +1684,10 @@ void llCefBrowser::RequestRepaint()
         // Once started, the loop keeps itself going at this rate however often (or
         // rarely) this method is called again -- SetRepaintRate() is what changes it.
         const double delayUs = 1000000.0 / mRepaintFps;
-        // Default-constructed (epoch) sentinel, matching cefclient's own
-        // Invalidate()->TriggerBeginFrame(0, delay_us) call: makes the first
-        // offset computation huge, which TriggerBeginFrame() clamps down to
-        // delayUs, giving the same "first SendExternalBeginFrame() fires
-        // immediately, subsequent ones settle into the steady interval"
-        // behavior cefclient itself has.
-        TriggerBeginFrame(std::chrono::steady_clock::time_point{}, delayUs, mBeginFrameGeneration);
+        // The first begin frame is sent at once; later ones follow the
+        // steady interval (see TriggerBeginFrame()).
+        mNextBeginFrameTime = {};
+        TriggerBeginFrame(delayUs, mBeginFrameGeneration);
         return;
     }
 
@@ -1775,8 +1769,7 @@ void llCefBrowser::SetHidden(bool hidden)
     }
 }
 
-void llCefBrowser::TriggerBeginFrame(std::chrono::steady_clock::time_point lastTime, double delayUs,
-                                     unsigned int generation)
+void llCefBrowser::TriggerBeginFrame(double delayUs, unsigned int generation)
 {
     if (generation != mBeginFrameGeneration)
     {
@@ -1804,18 +1797,32 @@ void llCefBrowser::TriggerBeginFrame(std::chrono::steady_clock::time_point lastT
         return;
     }
 
+    // Begin frames are due on a fixed timeline (one every delayUs), and each
+    // task is posted for the next due time rather than delayUs after this
+    // one ran. A delayed task only runs at the first pump after it is due,
+    // and with the host pumping on the default 15.6 ms Windows timer a
+    // 16.7 ms delay measured from the previous run usually fires at the
+    // second pump (about 31 ms), which held a 60 fps loop to about 36 fps.
+    // On a fixed timeline a late frame doesn't push the later ones back.
+    // If the loop falls more than one interval behind (a long stall, or the
+    // first frame), it restarts from now instead of sending a burst.
     const auto now = std::chrono::steady_clock::now();
-    double offsetUs = std::chrono::duration<double, std::micro>(now - lastTime).count();
-    if (offsetUs > delayUs)
+    const auto interval = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double, std::micro>(delayUs));
+    if (mNextBeginFrameTime == std::chrono::steady_clock::time_point{} || now - mNextBeginFrameTime > interval)
     {
-        offsetUs = delayUs;
+        mNextBeginFrameTime = now;
     }
+    mNextBeginFrameTime += interval;
+    // Rounded down: a task never runs before its delay, so this can only be
+    // up to 1 ms early, and the timeline itself doesn't drift.
+    const int64_t waitMs = std::max<int64_t>(0,
+        std::chrono::duration_cast<std::chrono::milliseconds>(mNextBeginFrameTime - now).count());
 
     mBeginFramePending = true;
 
     CefRefPtr<llCefBrowser> self(this);
-    CefPostDelayedTask(TID_UI, new BeginFrameTimerTask(self, now, delayUs, generation),
-                       static_cast<int64_t>(offsetUs / 1000.0));
+    CefPostDelayedTask(TID_UI, new BeginFrameTimerTask(self, delayUs, generation), waitMs);
 
     mCefBrowser->GetHost()->SendExternalBeginFrame();
 }

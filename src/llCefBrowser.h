@@ -432,11 +432,11 @@ class llCefBrowser : public CefClient,
         // CefBrowser doesn't exist yet and applied in OnAfterCreated().
         void SetHidden(bool hidden);
 
-        // Mirrors cefclient's OsrRenderHandlerWin::TriggerBeginFrame() exactly
-        // (see that method's own comment in llCefBrowser.cpp for the real
-        // reason this exists). lastTime/delayUs are in the same units
-        // cefclient uses (microseconds), just via std::chrono instead of raw
-        // uint64_t/float, to directly test whether CEF-task-queue-scheduled
+        // Mirrors cefclient's OsrRenderHandlerWin::TriggerBeginFrame() (see
+        // that method's own comment in llCefBrowser.cpp for the real reason
+        // this exists), except that frames are scheduled against a fixed
+        // timeline (mNextBeginFrameTime). delayUs is in the same units
+        // cefclient uses (microseconds), to directly test whether CEF-task-queue-scheduled
         // timing (vs. an external caller polling wall-clock time) is itself
         // the thing that makes SendExternalBeginFrame()-driven hit-testing
         // work correctly in cefclient's own OSR+EBF sample but not here.
@@ -447,8 +447,7 @@ class llCefBrowser : public CefClient,
         // header, not part of this library's external API surface.
         // generation: mBeginFrameGeneration when the loop was started -- a loop
         // superseded by SetRepaintRate() restarting it stops at its next turn.
-        void TriggerBeginFrame(std::chrono::steady_clock::time_point lastTime, double delayUs,
-                               unsigned int generation);
+        void TriggerBeginFrame(double delayUs, unsigned int generation);
 
         int GetWidth() const {
             return mWidth;
@@ -812,6 +811,10 @@ class llCefBrowser : public CefClient,
         // replica of cefclient's precisely CEF-task-queue-scheduled timing,
         // instead of an external caller polling elapsed wall-clock time).
         bool mBeginFramePending = false;
+
+        // When the begin-frame loop's next frame is due. Reset (epoch) when the
+        // loop starts, so its first frame is sent at once. See TriggerBeginFrame().
+        std::chrono::steady_clock::time_point mNextBeginFrameTime;
 
         // Frames per second RequestRepaint() drives this browser at -- see
         // SetRepaintRate(). kDefaultRepaintFps unless the app lowers it.
