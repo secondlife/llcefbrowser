@@ -90,6 +90,58 @@ namespace {
         }
     }
 
+    // Adds one llCefBrowserLibInitOptions::extraCommandLineSwitches entry
+    // ("name" or "name=value", leading dashes optional) to commandLine. The
+    // feature-list switches are merged with a value already present, since a
+    // second copy of a switch replaces the first and would silently drop the
+    // features this library disables itself (see disable-features below).
+    void AppendExtraSwitch(CefRefPtr<CefCommandLine> commandLine, const std::string& entry)
+    {
+        const size_t start = entry.find_first_not_of('-');
+        if (start == std::string::npos)
+        {
+            return;
+        }
+
+        const size_t equals = entry.find('=', start);
+        const std::string name = entry.substr(start, equals == std::string::npos ? std::string::npos : equals - start);
+        if (name.empty())
+        {
+            return;
+        }
+
+        if (equals == std::string::npos)
+        {
+            commandLine->AppendSwitch(name);
+            return;
+        }
+
+        std::string value = entry.substr(equals + 1);
+
+        static const char* const kFeatureListSwitches[] =
+        {
+            "enable-features",
+            "disable-features",
+            "enable-blink-features",
+            "disable-blink-features"
+        };
+        for (const char* featureListSwitch : kFeatureListSwitches)
+        {
+            if (name == featureListSwitch && commandLine->HasSwitch(name))
+            {
+                const std::string existing = commandLine->GetSwitchValue(name).ToString();
+                if (! existing.empty())
+                {
+                    value = value.empty() ? existing : existing + "," + value;
+                }
+                commandLine->RemoveSwitch(name);
+                break;
+            }
+        }
+
+        commandLine->AppendSwitchWithValue(name, value);
+    }
+
     llCefBrowserHandle HandleForBrowser(CefRefPtr<CefBrowser> browser)
     {
         if (llCefBrowser* llBrowser = GetLLBrowser(browser))
@@ -376,6 +428,14 @@ namespace {
                         // no option to bind elsewhere), so it's not exposing anything over
                         // the network that wasn't already reachable by anyone on this machine.
                         commandLine->AppendSwitchWithValue("remote-allow-origins", "*");
+                    }
+
+                    // The application's own extra switches last, so they can add to
+                    // or override everything above - see
+                    // llCefBrowserLibInitOptions::extraCommandLineSwitches.
+                    for (const std::string& entry : mInitOptions.extraCommandLineSwitches)
+                    {
+                        AppendExtraSwitch(commandLine, entry);
                     }
                 }
             }

@@ -28,6 +28,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
 
 // CEF-free mirror of the CefSettings fields this library exposes. Every
 // field's default matches what CEF itself does when left unset (empty
@@ -142,6 +143,19 @@ struct llCefBrowserLibInitOptions
     // command-line switch, which per Chromium's own docs overrides
     // proxyServer above if both are set.
     bool noProxyServer = true;
+
+    // Extra Chromium command-line switches for the browser process, for
+    // anything this struct has no field for. Each entry is "name" or
+    // "name=value"; leading dashes are optional ("--foo=1" and "foo=1" are
+    // the same). Appended after the switches this library adds itself, so
+    // they can override them - except that a value for enable-features,
+    // disable-features, enable-blink-features or disable-blink-features is
+    // merged into the library's own comma-separated list for that switch
+    // rather than replacing it. Like every other switch this library adds,
+    // they are applied whatever commandLineArgsDisabled says - that flag
+    // only stops CEF from reading the process's own argv. Fixed for the
+    // process lifetime; must be set before Initialize().
+    std::vector<std::string> extraCommandLineSwitches;
 
     // The following apply per-browser (CefBrowserSettings) rather than
     // process-wide, but are read from this same, single options instance -
