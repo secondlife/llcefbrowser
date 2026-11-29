@@ -119,8 +119,11 @@ class llCefBrowserManager {
         // else held identical; see that option's own comment for why Invalidate() is
         // the default.
         //
-        // Tick() already calls this for every live handle every tick as a baseline.
-        // Call it yourself, in addition, only when you want a repaint sooner than
+        // With externalBeginFrameEnabled on, Tick() already calls this for every live
+        // handle every tick, which keeps the begin-frame loop running. With it off,
+        // Tick() doesn't (each call repaints the whole view; CEF's own timer already
+        // paints what changed). Call it yourself, in addition, only when you want a
+        // repaint sooner than
         // wherever in your own loop Tick() happens to run -- typically right after
         // processing that tick's input, for lower-latency input-driven repainting (see
         // SLCefProducer.cpp's own call site) rather than Tick()-cadence repainting.
@@ -133,8 +136,10 @@ class llCefBrowserManager {
         // that loop otherwise runs at a fixed 60fps for every browser, however rarely
         // RequestRepaint() itself is called, so this is what actually lowers a
         // background browser's real paint rate. With it off, it caps how often
-        // RequestRepaint() reaches CefBrowserHost::Invalidate() instead. Only a timer
-        // interval changes: no CEF setting is touched.
+        // RequestRepaint() reaches CefBrowserHost::Invalidate() instead; it doesn't
+        // lower the paint rate in that mode, because CEF's own windowless_frame_rate
+        // timer still paints every change. Only a timer interval changes: no CEF
+        // setting is touched.
         void SetRepaintRate(llCefBrowserHandle handle, int fps);
 
         // Tells the browser whether its page is currently visible to the user
@@ -565,7 +570,9 @@ class llCefBrowserManager {
 
         // Call once per frame, alongside llCefBrowserLib::DoMessageLoopWork().
         // Detects and recovers browsers whose most recent resize request never
-        // got a confirming repaint from CEF within a timeout.
+        // got a confirming repaint from CEF within a timeout, and, with
+        // externalBeginFrameEnabled on, keeps each visible browser's begin-frame
+        // loop running (see RequestRepaint()).
         void Tick();
 
     private:
