@@ -680,11 +680,10 @@ void llCefBrowser::OnAfterCreated(CefRefPtr<CefBrowser> browser)
     // toward "not visible," independently throttling animation/timer
     // scheduling regardless of the disable-backgrounding-* command-line
     // switches (which target specific known throttling behaviors, not this
-    // more fundamental visibility state). Every browser this library
-    // creates is always meant to be actively rendering, so signal visible
-    // unconditionally right away rather than exposing this as a per-caller
-    // toggle nothing here actually needs yet.
-    mCefBrowser->GetHost()->WasHidden(false);
+    // more fundamental visibility state). Browsers start visible, so this
+    // signals visible right away unless the app already called SetHidden(true)
+    // while creation was still in flight.
+    mCefBrowser->GetHost()->WasHidden(mHidden);
 
     if (mCloseRequested)
     {
@@ -1510,8 +1509,10 @@ void llCefBrowser::CheckResizeWatchdog()
     {
         return;    // nothing pending - last resize was confirmed
     }
-    if (! mCefBrowser)
+    if (! mCefBrowser || mHidden)
     {
+        // A hidden browser doesn't paint, so a resize can't be confirmed
+        // until it is shown again - SetHidden(false) restarts the timer.
         return;
     }
 
@@ -1527,8 +1528,9 @@ void llCefBrowser::CheckResizeWatchdog()
 
 void llCefBrowser::RequestRepaint()
 {
-    if (!mCefBrowser)
+    if (!mCefBrowser || mHidden)
     {
+        // Hidden: no repaint work at all until SetHidden(false).
         return;
     }
 
@@ -1597,12 +1599,53 @@ void llCefBrowser::SetRepaintRate(int fps)
     }
 }
 
+void llCefBrowser::SetHidden(bool hidden)
+{
+    if (hidden == mHidden)
+    {
+        // Only real changes reach CEF - an app that calls this every frame
+        // with the same value costs nothing.
+        return;
+    }
+    mHidden = hidden;
+
+    if (hidden)
+    {
+        // Stop the begin-frame loop: its pending task sees the generation
+        // change and doesn't reschedule. RequestRepaint() does nothing while
+        // hidden, so nothing starts it again until SetHidden(false).
+        ++mBeginFrameGeneration;
+        mBeginFramePending = false;
+    }
+
+    if (! mCefBrowser)
+    {
+        return;  // applied in OnAfterCreated()
+    }
+
+    // Audio and scripts keep running while hidden; only painting stops.
+    mCefBrowser->GetHost()->WasHidden(hidden);
+
+    if (! hidden)
+    {
+        // Repaint at once so the app gets the current page without waiting
+        // for the page to change, and give a resize requested while hidden a
+        // fresh timeout (see CheckResizeWatchdog()).
+        // RequestRepaint() restarts the begin-frame loop when
+        // externalBeginFrameEnabled is on; the first begin frame is sent
+        // straight away.
+        mResizeRequestedAt = std::chrono::steady_clock::now();
+        mCefBrowser->GetHost()->Invalidate(PET_VIEW);
+        RequestRepaint();
+    }
+}
+
 void llCefBrowser::TriggerBeginFrame(std::chrono::steady_clock::time_point lastTime, double delayUs,
                                      unsigned int generation)
 {
     if (generation != mBeginFrameGeneration)
     {
-        return; // superseded by SetRepaintRate() restarting the loop at a new rate
+        return; // superseded by SetRepaintRate() or SetHidden() restarting the loop
     }
 
     // Mirrors cefclient's own OsrRenderHandlerWin::TriggerBeginFrame() as

@@ -75,6 +75,7 @@ class llCefBrowserManagerImpl {
 
         void RequestRepaint(llCefBrowserHandle handle);
         void SetRepaintRate(llCefBrowserHandle handle, int fps);
+        void SetHidden(llCefBrowserHandle handle, bool hidden);
 
         bool CopyLatestFrame(llCefBrowserHandle handle, std::vector<uint8_t>& dst, int& w, int& h);
 

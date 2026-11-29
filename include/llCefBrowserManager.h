@@ -137,6 +137,18 @@ class llCefBrowserManager {
         // interval changes: no CEF setting is touched.
         void SetRepaintRate(llCefBrowserHandle handle, int fps);
 
+        // Tells the browser whether its page is currently visible to the user
+        // (CefBrowserHost::WasHidden()). While hidden, the page doesn't paint:
+        // RequestRepaint() and Tick() do no repaint work for it, the begin-frame
+        // loop stops, and no new frames reach CopyLatestFrame() or
+        // SetOnPageChangedCallback(). Audio, video playback and scripts keep
+        // running (timers may be throttled by Chromium as for a background tab).
+        // Unhiding repaints at once. Browsers start visible; only a change of
+        // state is passed on to CEF, so calling this repeatedly with the same
+        // value is cheap. May be called before the browser has finished being
+        // created - the state is applied once it has.
+        void SetHidden(llCefBrowserHandle handle, bool hidden);
+
         // Pulls the newest rendered frame (tightly-packed BGRA32) if one has
         // arrived since the last successful call. Returns false (dst
         // untouched) otherwise.

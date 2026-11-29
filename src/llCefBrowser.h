@@ -409,6 +409,13 @@ class llCefBrowser : public CefClient,
         // rather than after one more interval at the old one.
         void SetRepaintRate(int fps);
 
+        // See llCefBrowserManager::SetHidden(). Passed to CefBrowserHost::WasHidden()
+        // only when the state actually changes. While hidden, RequestRepaint() does
+        // nothing and a running begin-frame loop stops at its next turn; unhiding
+        // asks for a repaint straight away (and restarts the loop). Remembered if the
+        // CefBrowser doesn't exist yet and applied in OnAfterCreated().
+        void SetHidden(bool hidden);
+
         // Mirrors cefclient's OsrRenderHandlerWin::TriggerBeginFrame() exactly
         // (see that method's own comment in llCefBrowser.cpp for the real
         // reason this exists). lastTime/delayUs are in the same units
@@ -783,6 +790,9 @@ class llCefBrowser : public CefClient,
         // superseded loop's already-posted task stops instead of running on next to
         // the new one.
         unsigned int mBeginFrameGeneration = 0;
+
+        // See SetHidden(). Browsers start visible.
+        bool mHidden = false;
 
         // Bitmask of CEF EVENTFLAG_*_MOUSE_BUTTON values for buttons currently
         // held down, updated by SendMouseClickEvent and stamped onto every

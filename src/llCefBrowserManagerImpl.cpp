@@ -374,6 +374,15 @@ void llCefBrowserManagerImpl::SetRepaintRate(llCefBrowserHandle handle, int fps)
     }
 }
 
+void llCefBrowserManagerImpl::SetHidden(llCefBrowserHandle handle, bool hidden)
+{
+    CEF_REQUIRE_UI_THREAD();
+    if (llCefBrowser* b = Get(handle))
+    {
+        b->SetHidden(hidden);
+    }
+}
+
 bool llCefBrowserManagerImpl::CopyLatestFrame(llCefBrowserHandle handle, std::vector<uint8_t>& dst, int& w, int& h)
 {
     if (llCefBrowser* b = Get(handle))
