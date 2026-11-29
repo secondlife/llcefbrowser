@@ -825,6 +825,14 @@ void llCefBrowserManagerImpl::SetOnBeforeUnloadCallback(llCefBrowserHandle handl
     }
 }
 
+void llCefBrowserManagerImpl::SetOnRenderProcessTerminatedCallback(llCefBrowserHandle handle, std::function<void(int, int)> callback)
+{
+    if (llCefBrowser* b = Get(handle))
+    {
+        b->SetOnRenderProcessTerminatedCallback(std::move(callback));
+    }
+}
+
 void llCefBrowserManagerImpl::SetOnAudioStreamStartedCallback(llCefBrowserHandle handle, std::function<void(int, int, int)> callback)
 {
     if (llCefBrowser* b = Get(handle))

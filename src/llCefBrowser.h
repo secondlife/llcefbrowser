@@ -325,7 +325,9 @@ class llCefBrowser : public CefClient,
         // last frame forever (there is no sad-tab page in OSR mode, and nothing
         // else restarts the renderer). Reloads the page after a short delay
         // instead, waiting longer each time if it keeps crashing - see
-        // ReloadAfterRendererCrash().
+        // ReloadAfterRendererCrash(). Also cancels the message router's pending
+        // queries for the browser and fires
+        // llCefBrowserManager::SetOnRenderProcessTerminatedCallback.
         void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus status,
                                        int error_code, const CefString& error_string) override;
 
@@ -705,6 +707,11 @@ class llCefBrowser : public CefClient,
             mOnBeforeUnload = std::move(callback);
         }
 
+        // See llCefBrowserManager::SetOnRenderProcessTerminatedCallback.
+        void SetOnRenderProcessTerminatedCallback(std::function<void(int, int)> callback) {
+            mOnRenderProcessTerminated = std::move(callback);
+        }
+
         // No-ops if the underlying CefBrowser doesn't exist yet (async creation
         // still in flight) - same "silently drop until ready" convention as the
         // rest of this class's setters.
@@ -937,6 +944,8 @@ class llCefBrowser : public CefClient,
 
         std::function<bool(const std::string&, llCefJSDialogType, const std::string&, const std::string&)> mOnJSDialog;
         std::function<bool(const std::string&, bool)> mOnBeforeUnload;
+        // (status, errorCode) - see llCefBrowserManager::SetOnRenderProcessTerminatedCallback.
+        std::function<void(int, int)> mOnRenderProcessTerminated;
 
         IMPLEMENT_REFCOUNTING(llCefBrowser);
         DISALLOW_COPY_AND_ASSIGN(llCefBrowser);

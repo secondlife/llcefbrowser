@@ -440,6 +440,21 @@ class llCefBrowserManager {
         // display its own default dialog.
         void SetOnBeforeUnloadCallback(llCefBrowserHandle handle, std::function<bool(const std::string& messageText, bool isReload)> callback);
 
+        // Fired on the UI thread when the page's render process terminates
+        // unexpectedly (crashed, was killed, ran out of memory, ...), from
+        // CefRequestHandler::OnRenderProcessTerminated. status is a
+        // cef_termination_status_t value (TS_ABNORMAL_TERMINATION,
+        // TS_PROCESS_WAS_KILLED, TS_PROCESS_CRASHED, TS_PROCESS_OOM, ...) passed
+        // as a plain int so this header stays CEF-free; errorCode is the
+        // process exit code or a platform crash code. Independently of this
+        // callback, the library reloads the page after a short delay (2s,
+        // doubling for each further crash within 5 minutes, up to 60s) since a
+        // windowless browser otherwise keeps showing its last frame forever.
+        // Not fired for a browser that is being destroyed. Overwrites any
+        // previously registered callback for this handle; pass nullptr to
+        // unregister.
+        void SetOnRenderProcessTerminatedCallback(llCefBrowserHandle handle, std::function<void(int status, int errorCode)> callback);
+
         // Raw PCM audio capture, straight from CEF's own CefAudioHandler -- below the
         // DOM/JS layer entirely, unlike any other callback in this file. Capture only
         // actually starts if at least one of these four is registered (see

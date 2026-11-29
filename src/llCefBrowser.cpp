@@ -670,7 +670,27 @@ void llCefBrowser::OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, Term
                                              int error_code, const CefString& error_string)
 {
     CEF_REQUIRE_UI_THREAD();
-    if (! mCefBrowser || mCloseRequested || mRendererReloadPending)
+    if (! mCefBrowser || ! browser->IsSame(mCefBrowser) || mCloseRequested)
+    {
+        // Not our own browser (the DevTools popup shares this client), or
+        // ours is being closed - nothing to report or reload.
+        return;
+    }
+
+    // Pending JS queries for this browser can never be answered now.
+    if (CefRefPtr<CefMessageRouterBrowserSide> router = LLGetSharedMessageRouter())
+    {
+        router->OnRenderProcessTerminated(browser);
+    }
+
+    // Reported for every termination, including one that happens while a
+    // reload from an earlier one is still pending.
+    if (mOnRenderProcessTerminated)
+    {
+        mOnRenderProcessTerminated(static_cast<int>(status), error_code);
+    }
+
+    if (mRendererReloadPending)
     {
         return;
     }
