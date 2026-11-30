@@ -224,6 +224,21 @@ class llCefBrowserManager {
         // rejects the request synchronously.
         void DeleteAllCookies(std::function<void(int numDeleted)> callback = nullptr);
 
+        // Deletes cookies matching the given url's host (CEF's own matching
+        // rule: a domain cookie whose scope covers that host, or a host-only
+        // cookie for that exact host) from the UI store, and -- only if
+        // alsoPrimContext is also true -- the prim store too (mirrors
+        // SetCookie's own alsoPrimContext convention). Pass an empty url to
+        // delete every cookie in scope, same as DeleteAllCookies but able to
+        // also reach the prim store in one call. Fire-and-forget by default;
+        // callback (optional) reports how many were deleted from the UI
+        // store specifically (matches DeleteAllCookies' own contract -- the
+        // prim-store deletion this triggers, if any, is best-effort and not
+        // reflected in the count). Always fires exactly once if provided,
+        // even when CEF rejects the request synchronously.
+        void DeleteCookiesForUrl(const std::string& url, bool alsoPrimContext,
+                                  std::function<void(int numDeleted)> callback = nullptr);
+
         // Fired once whenever a new frame (view or popup) has just been
         // written and is ready for CopyLatestFrame() - a signal only, no pixel
         // data attached, so registering this doesn't cost you an extra copy of

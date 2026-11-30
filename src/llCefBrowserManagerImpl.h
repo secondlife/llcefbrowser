@@ -105,6 +105,7 @@ class llCefBrowserManagerImpl {
                        std::function<void(bool)> callback, bool alsoPrimContext = false);
         void GetCookies(std::function<void(const std::vector<llCefCookie>&)> callback);
         void DeleteAllCookies(std::function<void(int)> callback);
+        void DeleteCookiesForUrl(const std::string& url, bool alsoPrimContext, std::function<void(int)> callback);
 
         void SetOnPageChangedCallback(llCefBrowserHandle handle, std::function<void()> callback);
         void SetOnCursorChangedCallback(llCefBrowserHandle handle, std::function<void(llCefCursorType)> callback);

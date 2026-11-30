@@ -599,6 +599,44 @@ void llCefBrowserManagerImpl::DeleteAllCookies(std::function<void(int)> callback
     }
 }
 
+void llCefBrowserManagerImpl::DeleteCookiesForUrl(const std::string& url, bool alsoPrimContext,
+                                                   std::function<void(int)> callback)
+{
+    // Mirrored into the prim context first, fire-and-forget (no separate callback -
+    // same convention as SetCookie's own alsoPrimContext). Deliberately opt-in per
+    // call rather than a second always-on default, same reasoning as SetCookie.
+    if (alsoPrimContext && mPrimContext)
+    {
+        if (CefRefPtr<CefCookieManager> primCookieManager = mPrimContext->GetCookieManager(nullptr))
+        {
+            primCookieManager->DeleteCookies(url, CefString(), nullptr);
+        }
+    }
+
+    CefRefPtr<CefCookieManager> cookieManager = mUIContext ? mUIContext->GetCookieManager(nullptr) : nullptr;
+    if (! cookieManager)
+    {
+        if (callback)
+        {
+            callback(0);
+        }
+        return;
+    }
+
+    CefRefPtr<CefDeleteCookiesCallback> cefCallback;
+    if (callback)
+    {
+        cefCallback = new DeleteCookiesCallbackImpl(std::move(callback));
+    }
+    // Empty cookie_name matches every cookie for the given url's host; an empty url
+    // too (not this method's intended use, but not guarded against either) behaves
+    // exactly like DeleteAllCookies.
+    if (! cookieManager->DeleteCookies(url, CefString(), cefCallback) && cefCallback)
+    {
+        static_cast<DeleteCookiesCallbackImpl*>(cefCallback.get())->OnComplete(0);
+    }
+}
+
 void llCefBrowserManagerImpl::SetOnPageChangedCallback(llCefBrowserHandle handle, std::function<void()> callback)
 {
     if (llCefBrowser* b = Get(handle))

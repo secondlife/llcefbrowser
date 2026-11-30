@@ -238,6 +238,12 @@ void llCefBrowserManager::DeleteAllCookies(std::function<void(int)> callback)
     mImpl->DeleteAllCookies(std::move(callback));
 }
 
+void llCefBrowserManager::DeleteCookiesForUrl(const std::string& url, bool alsoPrimContext,
+                                               std::function<void(int)> callback)
+{
+    mImpl->DeleteCookiesForUrl(url, alsoPrimContext, std::move(callback));
+}
+
 void llCefBrowserManager::SetOnPageChangedCallback(llCefBrowserHandle handle, std::function<void()> callback)
 {
     mImpl->SetOnPageChangedCallback(handle, std::move(callback));
