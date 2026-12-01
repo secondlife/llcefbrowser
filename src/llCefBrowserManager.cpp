@@ -104,9 +104,20 @@ void llCefBrowserManager::RequestRepaint(llCefBrowserHandle handle)
     mImpl->RequestRepaint(handle);
 }
 
-bool llCefBrowserManager::CopyLatestFrame(llCefBrowserHandle handle, std::vector<uint8_t>& dst, int& w, int& h)
+void llCefBrowserManager::SetRepaintRate(llCefBrowserHandle handle, int fps)
 {
-    return mImpl->CopyLatestFrame(handle, dst, w, h);
+    mImpl->SetRepaintRate(handle, fps);
+}
+
+void llCefBrowserManager::SetHidden(llCefBrowserHandle handle, bool hidden)
+{
+    mImpl->SetHidden(handle, hidden);
+}
+
+bool llCefBrowserManager::CopyLatestFrame(llCefBrowserHandle handle, std::vector<uint8_t>& dst, int& w, int& h,
+                                          llCefRect* dirty)
+{
+    return mImpl->CopyLatestFrame(handle, dst, w, h, dirty);
 }
 
 bool llCefBrowserManager::CanGoBack(llCefBrowserHandle handle) const
@@ -348,6 +359,21 @@ void llCefBrowserManager::SetOnJSDialogCallback(llCefBrowserHandle handle, std::
 void llCefBrowserManager::SetOnBeforeUnloadCallback(llCefBrowserHandle handle, std::function<bool(const std::string&, bool)> callback)
 {
     mImpl->SetOnBeforeUnloadCallback(handle, std::move(callback));
+}
+
+void llCefBrowserManager::SetOnDownloadUpdatedCallback(llCefBrowserHandle handle, std::function<void(const std::string&, llCefDownloadState)> callback)
+{
+    mImpl->SetOnDownloadUpdatedCallback(handle, std::move(callback));
+}
+
+void llCefBrowserManager::SetOnBeforeBrowseCallback(llCefBrowserHandle handle, std::function<void(const std::string&, bool, bool)> callback)
+{
+    mImpl->SetOnBeforeBrowseCallback(handle, std::move(callback));
+}
+
+void llCefBrowserManager::SetOnRenderProcessTerminatedCallback(llCefBrowserHandle handle, std::function<void(int, int)> callback)
+{
+    mImpl->SetOnRenderProcessTerminatedCallback(handle, std::move(callback));
 }
 
 void llCefBrowserManager::SetOnAudioStreamStartedCallback(llCefBrowserHandle handle, std::function<void(int, int, int)> callback)

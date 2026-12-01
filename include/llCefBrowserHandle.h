@@ -53,6 +53,27 @@ struct llCefBrowserHandle
     }
 };
 
+// A rectangle in browser view pixels, origin top-left - used by
+// llCefBrowserManager::CopyLatestFrame to report which part of a frame
+// changed.
+struct llCefRect
+{
+    int x = 0;
+    int y = 0;
+    int width = 0;
+    int height = 0;
+};
+
+// State of a file download, reported by
+// llCefBrowserManager::SetOnDownloadUpdatedCallback.
+enum class llCefDownloadState
+{
+    InProgress,
+    Complete,
+    Cancelled,
+    Failed
+};
+
 // CEF-free stand-in for cef_mouse_button_type_t, used by
 // llCefBrowserManager::SendMouseClickEvent so callers never need a CEF
 // header just to report which button was pressed.

@@ -62,6 +62,52 @@ namespace {
             IMPLEMENT_REFCOUNTING(InvalidateTask);
     };
 
+    // Runs the app's auth-request callback on the UI thread - see
+    // llCefBrowser::GetAuthCredentials() and DispatchAuthRequest().
+    class AuthRequestTask : public CefTask {
+        public:
+            AuthRequestTask(CefRefPtr<llCefBrowser> browser, int64_t requestId, std::string originUrl,
+                            std::string host, int port, std::string realm, std::string scheme, bool isProxy)
+                : mBrowser(browser), mRequestId(requestId), mOriginUrl(std::move(originUrl)),
+                  mHost(std::move(host)), mPort(port), mRealm(std::move(realm)), mScheme(std::move(scheme)),
+                  mIsProxy(isProxy) {}
+
+            void Execute() override {
+                mBrowser->DispatchAuthRequest(mRequestId, mOriginUrl, mHost, mPort, mRealm, mScheme, mIsProxy);
+            }
+
+        private:
+            CefRefPtr<llCefBrowser> mBrowser;
+            int64_t mRequestId;
+            std::string mOriginUrl;
+            std::string mHost;
+            int mPort;
+            std::string mRealm;
+            std::string mScheme;
+            bool mIsProxy;
+            IMPLEMENT_REFCOUNTING(AuthRequestTask);
+    };
+
+    // See llCefBrowser::OnRenderProcessTerminated().
+    class RendererCrashReloadTask : public CefTask {
+        public:
+            explicit RendererCrashReloadTask(CefRefPtr<llCefBrowser> browser) : mBrowser(browser) {}
+
+            void Execute() override {
+                if (mBrowser) {
+                    mBrowser->ReloadAfterRendererCrash();
+                }
+            }
+
+        private:
+            CefRefPtr<llCefBrowser> mBrowser;
+            IMPLEMENT_REFCOUNTING(RendererCrashReloadTask);
+    };
+
+    constexpr int kRendererCrashFirstDelaySeconds = 2;
+    constexpr int kRendererCrashMaxDelaySeconds = 60;
+    constexpr int kRendererCrashResetSeconds = 300;
+
     // See llCefBrowser::TriggerBeginFrame()'s own comment -- reposts itself onto
     // CEF's own UI-thread task queue, mirroring cefclient's own
     // OsrRenderHandlerWin::TriggerBeginFrame() mechanism exactly. Holds a strong
@@ -72,22 +118,40 @@ namespace {
     // protect against here.
     class BeginFrameTimerTask : public CefTask {
         public:
-            BeginFrameTimerTask(CefRefPtr<llCefBrowser> browser,
-                                 std::chrono::steady_clock::time_point lastTime, double delayUs)
-                : mBrowser(browser), mLastTime(lastTime), mDelayUs(delayUs) {}
+            BeginFrameTimerTask(CefRefPtr<llCefBrowser> browser, double delayUs, unsigned int generation)
+                : mBrowser(browser), mDelayUs(delayUs), mGeneration(generation) {}
 
             void Execute() override {
                 if (mBrowser) {
-                    mBrowser->TriggerBeginFrame(mLastTime, mDelayUs);
+                    mBrowser->TriggerBeginFrame(mDelayUs, mGeneration);
                 }
             }
 
         private:
             CefRefPtr<llCefBrowser> mBrowser;
-            std::chrono::steady_clock::time_point mLastTime;
             double mDelayUs;
+            unsigned int mGeneration;
             IMPLEMENT_REFCOUNTING(BeginFrameTimerTask);
     };
+
+    // The smallest rectangle covering both a and b; an empty rectangle
+    // (width or height <= 0) covers nothing.
+    llCefRect UnionRect(const llCefRect& a, const llCefRect& b)
+    {
+        if (a.width <= 0 || a.height <= 0)
+        {
+            return b;
+        }
+        if (b.width <= 0 || b.height <= 0)
+        {
+            return a;
+        }
+        const int left = std::min(a.x, b.x);
+        const int top = std::min(a.y, b.y);
+        const int right = std::max(a.x + a.width, b.x + b.width);
+        const int bottom = std::max(a.y + a.height, b.y + b.height);
+        return llCefRect{left, top, right - left, bottom - top};
+    }
 
 }  // namespace
 
@@ -153,6 +217,15 @@ void llCefBrowser::OnPaint(CefRefPtr<CefBrowser> browser,
     CEF_REQUIRE_UI_THREAD();
     if (type == PET_POPUP)
     {
+        if (! mPopupVisible)
+        {
+            // A popup paint can still arrive after OnPopupShow(false). Keeping
+            // it would leave a stale popup in mPopupBuffer, composited onto the
+            // page as soon as the next popup is shown and before that popup's
+            // own first paint arrives.
+            return;
+        }
+
         const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
         const uint8_t* src = static_cast<const uint8_t*>(buffer);
         mPopupBuffer.assign(src, src + bytes);
@@ -161,10 +234,22 @@ void llCefBrowser::OnPaint(CefRefPtr<CefBrowser> browser,
 
         if (mPopupVisible && ! mViewBuffer.empty())
         {
-            CompositePopup();
+            // Only the popup's own area changes - the page under it doesn't.
+            const llCefRect nothing;
+            CompositePopup(&nothing);
         }
         return;
     }
+
+    // The union of the rectangles CEF repainted, reported through
+    // CopyLatestFrame(). An empty list (not expected from CEF) counts as
+    // the whole view.
+    llCefRect viewChanged;
+    for (const CefRect& r : dirtyRects)
+    {
+        viewChanged = UnionRect(viewChanged, llCefRect{r.x, r.y, r.width, r.height});
+    }
+    const llCefRect* changed = dirtyRects.empty() ? nullptr : &viewChanged;
 
     // PET_VIEW: buffer is always the full current frame at width x height,
     // regardless of what dirtyRects reports changed.
@@ -181,13 +266,8 @@ void llCefBrowser::OnPaint(CefRefPtr<CefBrowser> browser,
     // roughly doubling that cost for the overwhelmingly common no-popup
     // case. See the Viewer-side investigation notes for the full trace.
     //
-    // Trade-off: mViewBuffer can now be one PET_VIEW paint stale at the
-    // exact instant a popup first appears (OnPopupShow(true) carries no
-    // pixel buffer of its own to seed it with), rather than always being
-    // continuously current. In practice a popup's own appearance (focus/
-    // hover entering it) all but always triggers its own PET_VIEW paint in
-    // the same or immediately following tick, so this self-corrects within
-    // a frame or two; accepted as a non-issue for a transient overlay.
+    // OnPopupShow(true) seeds mViewBuffer from the last frame written, since
+    // it is not kept current while no popup is visible.
     if (mPopupVisible)
     {
         const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 4;
@@ -198,16 +278,16 @@ void llCefBrowser::OnPaint(CefRefPtr<CefBrowser> browser,
 
         if (! mPopupBuffer.empty())
         {
-            CompositePopup();
+            CompositePopup(changed);
         }
         else
         {
-            WriteFrame(buffer, width, height);
+            WriteFrame(buffer, width, height, changed);
         }
     }
     else
     {
-        WriteFrame(buffer, width, height);
+        WriteFrame(buffer, width, height, changed);
     }
 
     if (width == mPendingWidth && height == mPendingHeight)
@@ -222,16 +302,51 @@ void llCefBrowser::OnPaint(CefRefPtr<CefBrowser> browser,
 void llCefBrowser::OnPopupShow(CefRefPtr<CefBrowser> browser, bool show)
 {
     CEF_REQUIRE_UI_THREAD();
-    mPopupVisible = show;
-    if (! show)
+    if (show)
     {
-        // The next PET_VIEW repaint (which CEF triggers itself once the
-        // popup closes) will naturally show a popup-free frame via the
-        // direct WriteFrame() path above, now that mPopupVisible is false
-        // - nothing further to do here.
-        mPopupBuffer.clear();
-        mPopupWidth = 0;
-        mPopupHeight = 0;
+        if (! mPopupVisible)
+        {
+            // mViewBuffer is only kept current while a popup is visible (see
+            // OnPaint()), so whatever it holds now is the page as it was when the
+            // previous popup closed - possibly long ago. Seed it with the last frame
+            // written instead (popup-free, since no popup was showing), so the
+            // popup's first PET_POPUP paint isn't composited onto stale content if
+            // no PET_VIEW repaint happens to arrive first.
+            if (! mPixels.Peek(mViewBuffer, mViewBufferWidth, mViewBufferHeight))
+            {
+                mViewBuffer.clear();
+                mViewBufferWidth = 0;
+                mViewBufferHeight = 0;
+            }
+        }
+        mPopupVisible = true;
+        return;
+    }
+
+    const bool wasVisible = mPopupVisible;
+    mPopupVisible = false;
+    mPopupBuffer.clear();
+    mPopupWidth = 0;
+    mPopupHeight = 0;
+
+    if (wasVisible)
+    {
+        // The last frame written still has the popup composited into it, and CEF
+        // does not reliably repaint the view once a popup closes - on a page with
+        // nothing else changing, the closed dropdown stayed on screen until
+        // something else repainted. mViewBuffer is the current page without the
+        // popup (kept up to date while it was visible), so put that back right
+        // away, and ask CEF for a fresh view paint as well (as cefclient does).
+        // Only where the popup was drawn differs from the last frame written.
+        if (! mViewBuffer.empty())
+        {
+            WriteFrame(mViewBuffer.data(), mViewBufferWidth, mViewBufferHeight, &mLastPopupRect);
+        }
+        mLastPopupRect = llCefRect{};
+        if (browser)
+        {
+            browser->GetHost()->Invalidate(PET_VIEW);
+        }
     }
 }
 
@@ -245,7 +360,12 @@ void llCefBrowser::OnPopupSize(CefRefPtr<CefBrowser> browser, const CefRect& rec
 
     // CEF reports where the popup would ideally sit, not necessarily a
     // position that keeps it fully inside the view - clamp the origin so
-    // compositing later never writes past the view buffer's edge.
+    // the popup stays inside the view (CompositePopup() clips against the
+    // view buffer's actual size on top of this). Clamped against the view
+    // size, not mViewBufferWidth/mViewBufferHeight: those only track
+    // frames painted while a popup is visible, so on a browser's first popup
+    // they are still 0 here, which pinned the popup to the view's top-left
+    // corner.
     int x = rect.x;
     int y = rect.y;
     if (x < 0)
@@ -256,13 +376,13 @@ void llCefBrowser::OnPopupSize(CefRefPtr<CefBrowser> browser, const CefRect& rec
     {
         y = 0;
     }
-    if (x + rect.width > mViewBufferWidth)
+    if (x + rect.width > mWidth)
     {
-        x = mViewBufferWidth - rect.width;
+        x = mWidth - rect.width;
     }
-    if (y + rect.height > mViewBufferHeight)
+    if (y + rect.height > mHeight)
     {
-        y = mViewBufferHeight - rect.height;
+        y = mHeight - rect.height;
     }
     if (x < 0)
     {
@@ -277,7 +397,7 @@ void llCefBrowser::OnPopupSize(CefRefPtr<CefBrowser> browser, const CefRect& rec
     mPopupY = y;
 }
 
-void llCefBrowser::CompositePopup()
+void llCefBrowser::CompositePopup(const llCefRect* viewChanged)
 {
     std::vector<uint8_t> composited = mViewBuffer;
 
@@ -300,12 +420,24 @@ void llCefBrowser::CompositePopup()
         }
     }
 
-    WriteFrame(composited.data(), mViewBufferWidth, mViewBufferHeight);
+    // What changed since the last frame written: whatever the page itself
+    // repainted, plus where the popup is now and where it was last drawn (it
+    // may have moved or shrunk since).
+    const llCefRect popupRect = (copyWidth > 0 && copyHeight > 0) ?
+                                llCefRect{mPopupX, mPopupY, copyWidth, copyHeight} : llCefRect{};
+    llCefRect changed;
+    if (viewChanged)
+    {
+        changed = UnionRect(UnionRect(*viewChanged, popupRect), mLastPopupRect);
+    }
+    mLastPopupRect = popupRect;
+
+    WriteFrame(composited.data(), mViewBufferWidth, mViewBufferHeight, viewChanged ? &changed : nullptr);
 }
 
-void llCefBrowser::WriteFrame(const void* buffer, int w, int h)
+void llCefBrowser::WriteFrame(const void* buffer, int w, int h, const llCefRect* changed)
 {
-    mPixels.Write(buffer, w, h);
+    mPixels.Write(buffer, w, h, changed);
     if (mOnPageChanged)
     {
         mOnPageChanged();
@@ -372,6 +504,14 @@ bool llCefBrowser::OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFr
             mOnCustomSchemeURL(url, userGesture, isRedirect);
         }
         return true;  // stop CEF from following this link
+    }
+
+    // Main-frame navigations of our own browser only (not iframes, not the
+    // DevTools browser that shares this client). Notification only - the
+    // navigation always goes ahead.
+    if (mOnBeforeBrowse && frame && frame->IsMain() && mCefBrowser && browser->IsSame(mCefBrowser))
+    {
+        mOnBeforeBrowse(url, userGesture, isRedirect);
     }
 
     return false;  // don't block navigation
@@ -488,9 +628,41 @@ bool llCefBrowser::GetAuthCredentials(CefRefPtr<CefBrowser> browser, const CefSt
         mPendingAuthRequests[requestId] = callback;
     }
 
-    onAuthRequest(requestId, originUrl.ToString(), host.ToString(), port,
-                  realm.ToString(), scheme.ToString(), isProxy);
+    // Posted to the UI thread rather than called here: every other callback
+    // runs on the UI thread, and apps rely on that - SLCefProducer's handler
+    // sends the request over the same single-writer llshmframe command ring
+    // its UI-thread callbacks and main loop write to, and reads a Slot the
+    // main loop can free at any time. If the post fails (UI thread already
+    // shutting down), cancel rather than leave the request hanging.
+    CefRefPtr<llCefBrowser> self(this);
+    if (! CefPostTask(TID_UI, new AuthRequestTask(self, requestId, originUrl.ToString(), host.ToString(), port,
+                                                  realm.ToString(), scheme.ToString(), isProxy)))
+    {
+        RespondToAuthRequest(requestId, false, std::string(), std::string());
+    }
     return true;  // we're handling this ourselves, resolved later via RespondToAuthRequest
+}
+
+void llCefBrowser::DispatchAuthRequest(int64_t requestId, const std::string& originUrl, const std::string& host,
+                                       int port, const std::string& realm, const std::string& scheme, bool isProxy)
+{
+    CEF_REQUIRE_UI_THREAD();
+
+    // The browser may have been closed, or the callback unregistered, while
+    // the task was queued - the app may already have forgotten this handle,
+    // so cancel the request instead of reporting it.
+    std::function<void(int64_t, const std::string&, const std::string&, int, const std::string&, const std::string&, bool)> onAuthRequest;
+    {
+        std::lock_guard<std::mutex> lock(mOnAuthRequestMutex);
+        onAuthRequest = mOnAuthRequest;
+    }
+    if (! mCefBrowser || mCloseRequested || ! onAuthRequest)
+    {
+        RespondToAuthRequest(requestId, false, std::string(), std::string());
+        return;
+    }
+
+    onAuthRequest(requestId, originUrl, host, port, realm, scheme, isProxy);
 }
 
 void llCefBrowser::RespondToAuthRequest(int64_t requestId, bool proceed, const std::string& username,
@@ -518,6 +690,65 @@ void llCefBrowser::RespondToAuthRequest(int64_t requestId, bool proceed, const s
     }
 }
 
+void llCefBrowser::OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus status,
+                                             int error_code, const CefString& error_string)
+{
+    CEF_REQUIRE_UI_THREAD();
+    if (! mCefBrowser || ! browser->IsSame(mCefBrowser) || mCloseRequested)
+    {
+        // Not our own browser (the DevTools popup shares this client), or
+        // ours is being closed - nothing to report or reload.
+        return;
+    }
+
+    // Pending JS queries for this browser can never be answered now.
+    if (CefRefPtr<CefMessageRouterBrowserSide> router = LLGetSharedMessageRouter())
+    {
+        router->OnRenderProcessTerminated(browser);
+    }
+
+    // Reported for every termination, including one that happens while a
+    // reload from an earlier one is still pending.
+    if (mOnRenderProcessTerminated)
+    {
+        mOnRenderProcessTerminated(static_cast<int>(status), error_code);
+    }
+
+    if (mRendererReloadPending)
+    {
+        return;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (mRendererCrashCount > 0 && now - mLastRendererCrash > std::chrono::seconds(kRendererCrashResetSeconds))
+    {
+        mRendererCrashCount = 0;    // stable for a good while since the last one - start over
+    }
+    mLastRendererCrash = now;
+
+    int delaySeconds = kRendererCrashFirstDelaySeconds;
+    for (int i = 0; i < mRendererCrashCount && delaySeconds < kRendererCrashMaxDelaySeconds; ++i)
+    {
+        delaySeconds *= 2;
+    }
+    delaySeconds = std::min(delaySeconds, kRendererCrashMaxDelaySeconds);
+    ++mRendererCrashCount;
+
+    mRendererReloadPending = true;
+    CefRefPtr<llCefBrowser> self(this);
+    CefPostDelayedTask(TID_UI, new RendererCrashReloadTask(self), static_cast<int64_t>(delaySeconds) * 1000);
+}
+
+void llCefBrowser::ReloadAfterRendererCrash()
+{
+    CEF_REQUIRE_UI_THREAD();
+    mRendererReloadPending = false;
+    if (mCefBrowser && ! mCloseRequested)
+    {
+        mCefBrowser->Reload();
+    }
+}
+
 void llCefBrowser::OnAfterCreated(CefRefPtr<CefBrowser> browser)
 {
     CEF_REQUIRE_UI_THREAD();
@@ -538,11 +769,10 @@ void llCefBrowser::OnAfterCreated(CefRefPtr<CefBrowser> browser)
     // toward "not visible," independently throttling animation/timer
     // scheduling regardless of the disable-backgrounding-* command-line
     // switches (which target specific known throttling behaviors, not this
-    // more fundamental visibility state). Every browser this library
-    // creates is always meant to be actively rendering, so signal visible
-    // unconditionally right away rather than exposing this as a per-caller
-    // toggle nothing here actually needs yet.
-    mCefBrowser->GetHost()->WasHidden(false);
+    // more fundamental visibility state). Browsers start visible, so this
+    // signals visible right away unless the app already called SetHidden(true)
+    // while creation was still in flight.
+    mCefBrowser->GetHost()->WasHidden(mHidden);
 
     if (mCloseRequested)
     {
@@ -1086,6 +1316,49 @@ bool llCefBrowser::OnBeforeDownload(CefRefPtr<CefBrowser> browser, CefRefPtr<Cef
     return true;
 }
 
+void llCefBrowser::OnDownloadUpdated(CefRefPtr<CefBrowser> browser, CefRefPtr<CefDownloadItem> downloadItem,
+                                     CefRefPtr<CefDownloadItemCallback> callback)
+{
+    CEF_REQUIRE_UI_THREAD();
+
+    llCefDownloadState state;
+    if (downloadItem->IsInProgress())
+    {
+        state = llCefDownloadState::InProgress;
+    }
+    else if (downloadItem->IsComplete())
+    {
+        state = llCefDownloadState::Complete;
+    }
+    else if (downloadItem->IsCanceled())
+    {
+        state = llCefDownloadState::Cancelled;
+    }
+    else if (downloadItem->IsInterrupted())
+    {
+        state = llCefDownloadState::Failed;
+    }
+    else
+    {
+        return;  // not started yet - nothing to report
+    }
+
+    const uint32_t id = downloadItem->GetId();
+    const std::string fullPath = downloadItem->GetFullPath().ToString();
+
+    auto it = mDownloads.find(id);
+    const bool changed = (it == mDownloads.end() || it->second.state != state || it->second.fullPath != fullPath);
+    // Kept after a download ends too (one small entry per download for the
+    // life of the browser), so a repeated final update isn't reported twice;
+    // an interrupted download that CEF resumes is reported as InProgress again.
+    mDownloads[id] = DownloadInfo{state, fullPath};
+
+    if (changed && mOnDownloadUpdated)
+    {
+        mOnDownloadUpdated(fullPath, state);
+    }
+}
+
 bool llCefBrowser::OnFileDialog(CefRefPtr<CefBrowser> browser, FileDialogMode mode,
                                 const CefString& title, const CefString& defaultFilePath,
                                 const std::vector<CefString>& acceptFilters,
@@ -1368,8 +1641,10 @@ void llCefBrowser::CheckResizeWatchdog()
     {
         return;    // nothing pending - last resize was confirmed
     }
-    if (! mCefBrowser)
+    if (! mCefBrowser || mHidden)
     {
+        // A hidden browser doesn't paint, so a resize can't be confirmed
+        // until it is shown again - SetHidden(false) restarts the timer.
         return;
     }
 
@@ -1385,8 +1660,9 @@ void llCefBrowser::CheckResizeWatchdog()
 
 void llCefBrowser::RequestRepaint()
 {
-    if (!mCefBrowser)
+    if (!mCefBrowser || mHidden)
     {
+        // Hidden: no repaint work at all until SetHidden(false).
         return;
     }
 
@@ -1405,24 +1681,21 @@ void llCefBrowser::RequestRepaint()
         {
             return;
         }
-        static constexpr double kBeginFrameRateFps = 60.0;
-        const double delayUs = (1.0 / kBeginFrameRateFps) * 1000000.0;
-        // Default-constructed (epoch) sentinel, matching cefclient's own
-        // Invalidate()->TriggerBeginFrame(0, delay_us) call: makes the first
-        // offset computation huge, which TriggerBeginFrame() clamps down to
-        // delayUs, giving the same "first SendExternalBeginFrame() fires
-        // immediately, subsequent ones settle into the steady interval"
-        // behavior cefclient itself has.
-        TriggerBeginFrame(std::chrono::steady_clock::time_point{}, delayUs);
+        // Once started, the loop keeps itself going at this rate however often (or
+        // rarely) this method is called again -- SetRepaintRate() is what changes it.
+        const double delayUs = 1000000.0 / mRepaintFps;
+        // The first begin frame is sent at once; later ones follow the
+        // steady interval (see TriggerBeginFrame()).
+        mNextBeginFrameTime = {};
+        TriggerBeginFrame(delayUs, mBeginFrameGeneration);
         return;
     }
 
     // See this method's own header comment -- rate-limited here, centrally,
     // regardless of how often or from how many places it's called.
-    static constexpr double kMaxRepaintRequestFps = 60.0;
     const auto now = std::chrono::steady_clock::now();
     if (mLastRepaintRequest.time_since_epoch().count() != 0 &&
-        now - mLastRepaintRequest < std::chrono::duration<double>(1.0 / kMaxRepaintRequestFps))
+        now - mLastRepaintRequest < std::chrono::duration<double>(1.0 / mRepaintFps))
     {
         return;
     }
@@ -1431,8 +1704,78 @@ void llCefBrowser::RequestRepaint()
     mCefBrowser->GetHost()->Invalidate(PET_VIEW);
 }
 
-void llCefBrowser::TriggerBeginFrame(std::chrono::steady_clock::time_point lastTime, double delayUs)
+void llCefBrowser::SetRepaintRate(int fps)
 {
+    if (fps <= 0)
+    {
+        fps = kDefaultRepaintFps;
+    }
+    fps = std::min(fps, kDefaultRepaintFps);
+    if (fps == mRepaintFps)
+    {
+        return;
+    }
+    mRepaintFps = fps;
+
+    if (mBeginFramePending)
+    {
+        // Restart the running loop at the new rate rather than waiting out the old
+        // interval (up to a whole second at 1fps) -- the old loop's pending task sees
+        // the generation change and stops.
+        ++mBeginFrameGeneration;
+        mBeginFramePending = false;
+        RequestRepaint();
+    }
+}
+
+void llCefBrowser::SetHidden(bool hidden)
+{
+    if (hidden == mHidden)
+    {
+        // Only real changes reach CEF - an app that calls this every frame
+        // with the same value costs nothing.
+        return;
+    }
+    mHidden = hidden;
+
+    if (hidden)
+    {
+        // Stop the begin-frame loop: its pending task sees the generation
+        // change and doesn't reschedule. RequestRepaint() does nothing while
+        // hidden, so nothing starts it again until SetHidden(false).
+        ++mBeginFrameGeneration;
+        mBeginFramePending = false;
+    }
+
+    if (! mCefBrowser)
+    {
+        return;  // applied in OnAfterCreated()
+    }
+
+    // Audio and scripts keep running while hidden; only painting stops.
+    mCefBrowser->GetHost()->WasHidden(hidden);
+
+    if (! hidden)
+    {
+        // Repaint at once so the app gets the current page without waiting
+        // for the page to change, and give a resize requested while hidden a
+        // fresh timeout (see CheckResizeWatchdog()).
+        // RequestRepaint() restarts the begin-frame loop when
+        // externalBeginFrameEnabled is on; the first begin frame is sent
+        // straight away.
+        mResizeRequestedAt = std::chrono::steady_clock::now();
+        mCefBrowser->GetHost()->Invalidate(PET_VIEW);
+        RequestRepaint();
+    }
+}
+
+void llCefBrowser::TriggerBeginFrame(double delayUs, unsigned int generation)
+{
+    if (generation != mBeginFrameGeneration)
+    {
+        return; // superseded by SetRepaintRate() or SetHidden() restarting the loop
+    }
+
     // Mirrors cefclient's own OsrRenderHandlerWin::TriggerBeginFrame() as
     // closely as possible -- see RequestRepaint()'s own comment for why this
     // exists: it's the one confirmed, real mechanical difference between
@@ -1454,18 +1797,32 @@ void llCefBrowser::TriggerBeginFrame(std::chrono::steady_clock::time_point lastT
         return;
     }
 
+    // Begin frames are due on a fixed timeline (one every delayUs), and each
+    // task is posted for the next due time rather than delayUs after this
+    // one ran. A delayed task only runs at the first pump after it is due,
+    // and with the host pumping on the default 15.6 ms Windows timer a
+    // 16.7 ms delay measured from the previous run usually fires at the
+    // second pump (about 31 ms), which held a 60 fps loop to about 36 fps.
+    // On a fixed timeline a late frame doesn't push the later ones back.
+    // If the loop falls more than one interval behind (a long stall, or the
+    // first frame), it restarts from now instead of sending a burst.
     const auto now = std::chrono::steady_clock::now();
-    double offsetUs = std::chrono::duration<double, std::micro>(now - lastTime).count();
-    if (offsetUs > delayUs)
+    const auto interval = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double, std::micro>(delayUs));
+    if (mNextBeginFrameTime == std::chrono::steady_clock::time_point{} || now - mNextBeginFrameTime > interval)
     {
-        offsetUs = delayUs;
+        mNextBeginFrameTime = now;
     }
+    mNextBeginFrameTime += interval;
+    // Rounded down: a task never runs before its delay, so this can only be
+    // up to 1 ms early, and the timeline itself doesn't drift.
+    const int64_t waitMs = std::max<int64_t>(0,
+        std::chrono::duration_cast<std::chrono::milliseconds>(mNextBeginFrameTime - now).count());
 
     mBeginFramePending = true;
 
     CefRefPtr<llCefBrowser> self(this);
-    CefPostDelayedTask(TID_UI, new BeginFrameTimerTask(self, now, delayUs),
-                       static_cast<int64_t>(offsetUs / 1000.0));
+    CefPostDelayedTask(TID_UI, new BeginFrameTimerTask(self, delayUs, generation), waitMs);
 
     mCefBrowser->GetHost()->SendExternalBeginFrame();
 }

@@ -119,18 +119,55 @@ class llCefBrowserManager {
         // else held identical; see that option's own comment for why Invalidate() is
         // the default.
         //
-        // Tick() already calls this for every live handle every tick as a baseline.
-        // Call it yourself, in addition, only when you want a repaint sooner than
+        // With externalBeginFrameEnabled on, Tick() already calls this for every live
+        // handle every tick, which keeps the begin-frame loop running. With it off,
+        // Tick() doesn't (each call repaints the whole view; CEF's own timer already
+        // paints what changed). Call it yourself, in addition, only when you want a
+        // repaint sooner than
         // wherever in your own loop Tick() happens to run -- typically right after
         // processing that tick's input, for lower-latency input-driven repainting (see
         // SLCefProducer.cpp's own call site) rather than Tick()-cadence repainting.
         // Idempotent: calling it twice in the same tick is harmless.
         void RequestRepaint(llCefBrowserHandle handle);
 
+        // How often this browser repaints, in frames per second (clamped to 1..60;
+        // 0 or less restores the default 60). With externalBeginFrameEnabled (the
+        // default), this is the rate of the begin-frame loop RequestRepaint() starts --
+        // that loop otherwise runs at a fixed 60fps for every browser, however rarely
+        // RequestRepaint() itself is called, so this is what actually lowers a
+        // background browser's real paint rate. With it off, it caps how often
+        // RequestRepaint() reaches CefBrowserHost::Invalidate() instead; it doesn't
+        // lower the paint rate in that mode, because CEF's own windowless_frame_rate
+        // timer still paints every change. Only a timer interval changes: no CEF
+        // setting is touched.
+        void SetRepaintRate(llCefBrowserHandle handle, int fps);
+
+        // Tells the browser whether its page is currently visible to the user
+        // (CefBrowserHost::WasHidden()). While hidden, the page doesn't paint:
+        // RequestRepaint() and Tick() do no repaint work for it, the begin-frame
+        // loop stops, and no new frames reach CopyLatestFrame() or
+        // SetOnPageChangedCallback(). Audio, video playback and scripts keep
+        // running (timers may be throttled by Chromium as for a background tab).
+        // Unhiding repaints at once. Browsers start visible; only a change of
+        // state is passed on to CEF, so calling this repeatedly with the same
+        // value is cheap. May be called before the browser has finished being
+        // created - the state is applied once it has.
+        void SetHidden(llCefBrowserHandle handle, bool hidden);
+
         // Pulls the newest rendered frame (tightly-packed BGRA32) if one has
         // arrived since the last successful call. Returns false (dst
         // untouched) otherwise.
-        bool CopyLatestFrame(llCefBrowserHandle handle, std::vector<uint8_t>& dst, int& w, int& h);
+        //
+        // dirty (optional): set to the union of the rectangles CEF painted since
+        // this browser's previous successful CopyLatestFrame(), in frame pixels
+        // (origin top-left) - so an application that keeps its own copy of the
+        // previous frame (e.g. a texture) only needs to update that part. It is
+        // the whole frame for the first frame, after a size change, or whenever
+        // the changed area isn't known, and empty (width/height 0) when frames
+        // were produced but no pixels changed. dst always receives the whole
+        // frame regardless. Left untouched when this returns false.
+        bool CopyLatestFrame(llCefBrowserHandle handle, std::vector<uint8_t>& dst, int& w, int& h,
+                             llCefRect* dirty = nullptr);
 
         // Navigation transport controls, mirroring CefBrowser's own
         // CanGoBack/GoBack/CanGoForward/GoForward/IsLoading/Reload/
@@ -344,15 +381,16 @@ class llCefBrowserManager {
         // asking for (e.g. scheme "basic", realm "My Realm") - typically
         // shown to the user in a credentials prompt alongside host:port.
         //
-        // CEF invokes this one on its own IO thread rather than the UI
-        // thread, unlike every other callback in this API - but this call
-        // itself is notify-only (no out-params, no return value): same
-        // asynchronous shape as SetOnFileDialogCallback, since answering
-        // this usually means a real human typing credentials, which can't
-        // happen inline on CEF's IO thread. Call RespondToAuthRequest with
-        // the same requestId once you have an answer - inline before
-        // returning from this callback if you genuinely can, or later, e.g.
-        // once your own credentials-prompt UI closes.
+        // CEF asks for credentials on its own IO thread, but this callback is
+        // always invoked on the UI thread, like every other callback in this
+        // API (the request is forwarded there), so it can safely touch the
+        // same state as the others. Notify-only (no out-params, no return
+        // value): same asynchronous shape as SetOnFileDialogCallback, since
+        // answering this usually means a real human typing credentials. Call
+        // RespondToAuthRequest with the same requestId once you have an
+        // answer - inline before returning from this callback if you
+        // genuinely can, or later, e.g. once your own credentials-prompt UI
+        // closes.
         void SetOnAuthRequestCallback(llCefBrowserHandle handle, std::function<void(int64_t requestId, const std::string& originUrl, const std::string& host, int port, const std::string& realm, const std::string& scheme, bool isProxy)> callback);
 
         // Completes a pending auth request from SetOnAuthRequestCallback.
@@ -406,6 +444,42 @@ class llCefBrowserManager {
         // with the navigation/reload automatically; return false to let CEF
         // display its own default dialog.
         void SetOnBeforeUnloadCallback(llCefBrowserHandle handle, std::function<bool(const std::string& messageText, bool isReload)> callback);
+
+        // Fired on the UI thread as a file download progresses
+        // (CefDownloadHandler::OnDownloadUpdated): with InProgress once the
+        // download is under way (and again if its destination path becomes
+        // known or changes), then once with Complete, Cancelled or Failed when
+        // it ends. fullPath is where the file is being saved - empty if no path
+        // was chosen yet (e.g. the user cancelled the save dialog that
+        // SetOnFileDialogCallback showed). Only state changes are reported, not
+        // every progress update. Overwrites any previously registered callback
+        // for this handle; pass nullptr to unregister.
+        void SetOnDownloadUpdatedCallback(llCefBrowserHandle handle, std::function<void(const std::string& fullPath, llCefDownloadState state)> callback);
+
+        // Fired on the UI thread when the main frame is about to navigate
+        // (CefRequestHandler::OnBeforeBrowse), with the target URL, whether the
+        // navigation was started by a user gesture (e.g. a click) rather than by
+        // the page itself, and whether it is a redirect. Notification only: the
+        // navigation always proceeds. Not fired for iframes, or for URLs that
+        // SetOnCustomSchemeURLCallback intercepts (those are cancelled and go to
+        // that callback instead). Overwrites any previously registered callback
+        // for this handle; pass nullptr to unregister.
+        void SetOnBeforeBrowseCallback(llCefBrowserHandle handle, std::function<void(const std::string& url, bool userGesture, bool isRedirect)> callback);
+
+        // Fired on the UI thread when the page's render process terminates
+        // unexpectedly (crashed, was killed, ran out of memory, ...), from
+        // CefRequestHandler::OnRenderProcessTerminated. status is a
+        // cef_termination_status_t value (TS_ABNORMAL_TERMINATION,
+        // TS_PROCESS_WAS_KILLED, TS_PROCESS_CRASHED, TS_PROCESS_OOM, ...) passed
+        // as a plain int so this header stays CEF-free; errorCode is the
+        // process exit code or a platform crash code. Independently of this
+        // callback, the library reloads the page after a short delay (2s,
+        // doubling for each further crash within 5 minutes, up to 60s) since a
+        // windowless browser otherwise keeps showing its last frame forever.
+        // Not fired for a browser that is being destroyed. Overwrites any
+        // previously registered callback for this handle; pass nullptr to
+        // unregister.
+        void SetOnRenderProcessTerminatedCallback(llCefBrowserHandle handle, std::function<void(int status, int errorCode)> callback);
 
         // Raw PCM audio capture, straight from CEF's own CefAudioHandler -- below the
         // DOM/JS layer entirely, unlike any other callback in this file. Capture only
@@ -496,7 +570,9 @@ class llCefBrowserManager {
 
         // Call once per frame, alongside llCefBrowserLib::DoMessageLoopWork().
         // Detects and recovers browsers whose most recent resize request never
-        // got a confirming repaint from CEF within a timeout.
+        // got a confirming repaint from CEF within a timeout, and, with
+        // externalBeginFrameEnabled on, keeps each visible browser's begin-frame
+        // loop running (see RequestRepaint()).
         void Tick();
 
     private:

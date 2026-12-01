@@ -365,11 +365,30 @@ void llCefBrowserManagerImpl::RequestRepaint(llCefBrowserHandle handle)
     }
 }
 
-bool llCefBrowserManagerImpl::CopyLatestFrame(llCefBrowserHandle handle, std::vector<uint8_t>& dst, int& w, int& h)
+void llCefBrowserManagerImpl::SetRepaintRate(llCefBrowserHandle handle, int fps)
+{
+    CEF_REQUIRE_UI_THREAD();
+    if (llCefBrowser* b = Get(handle))
+    {
+        b->SetRepaintRate(fps);
+    }
+}
+
+void llCefBrowserManagerImpl::SetHidden(llCefBrowserHandle handle, bool hidden)
+{
+    CEF_REQUIRE_UI_THREAD();
+    if (llCefBrowser* b = Get(handle))
+    {
+        b->SetHidden(hidden);
+    }
+}
+
+bool llCefBrowserManagerImpl::CopyLatestFrame(llCefBrowserHandle handle, std::vector<uint8_t>& dst, int& w, int& h,
+                                              llCefRect* dirty)
 {
     if (llCefBrowser* b = Get(handle))
     {
-        return b->CopyLatestFrame(dst, w, h);
+        return b->CopyLatestFrame(dst, w, h, dirty);
     }
     return false;
 }
@@ -806,6 +825,30 @@ void llCefBrowserManagerImpl::SetOnBeforeUnloadCallback(llCefBrowserHandle handl
     }
 }
 
+void llCefBrowserManagerImpl::SetOnDownloadUpdatedCallback(llCefBrowserHandle handle, std::function<void(const std::string&, llCefDownloadState)> callback)
+{
+    if (llCefBrowser* b = Get(handle))
+    {
+        b->SetOnDownloadUpdatedCallback(std::move(callback));
+    }
+}
+
+void llCefBrowserManagerImpl::SetOnBeforeBrowseCallback(llCefBrowserHandle handle, std::function<void(const std::string&, bool, bool)> callback)
+{
+    if (llCefBrowser* b = Get(handle))
+    {
+        b->SetOnBeforeBrowseCallback(std::move(callback));
+    }
+}
+
+void llCefBrowserManagerImpl::SetOnRenderProcessTerminatedCallback(llCefBrowserHandle handle, std::function<void(int, int)> callback)
+{
+    if (llCefBrowser* b = Get(handle))
+    {
+        b->SetOnRenderProcessTerminatedCallback(std::move(callback));
+    }
+}
+
 void llCefBrowserManagerImpl::SetOnAudioStreamStartedCallback(llCefBrowserHandle handle, std::function<void(int, int, int)> callback)
 {
     if (llCefBrowser* b = Get(handle))
@@ -942,23 +985,22 @@ void llCefBrowserManagerImpl::Tick()
         {
             slot.mBrowser->CheckResizeWatchdog();
 
-            // Whether this is strictly mandatory depends on
-            // llCefBrowserLibInitOptions::externalBeginFrameEnabled (see that
-            // field's and CreateBrowser()'s own comments): with it false (the
-            // default), CEF's own windowless_frame_rate-paced internal timer
-            // still composites frames on its own regardless of whether this
-            // is ever called, so this is just an optional latency
-            // improvement; with it true, CEF does NOT composite on its own
-            // at all, so this becomes the only thing driving any repaint,
-            // same as the old SendExternalBeginFrame()-only-mode behavior.
-            // Either way it's kept here as a baseline, folded in because
-            // Tick() is already unconditionally called every tick by
-            // everything that uses this library: a call here costs nothing
-            // when nothing changed, and an explicit call right after
-            // processing input (see SLCefProducer.cpp's own call site) still
-            // gets the repaint sooner than wherever in the caller's own loop
-            // Tick() happens to run.
-            slot.mBrowser->RequestRepaint();
+            // With external begin frames on, CEF doesn't composite on its
+            // own, so the begin-frame loop is what drives every repaint;
+            // this starts it (and restarts it after SetHidden(false) or
+            // SetRepaintRate()), and costs nothing while it is running.
+            //
+            // With them off, CEF's own windowless_frame_rate timer already
+            // paints whatever changed, and RequestRepaint() means
+            // Invalidate(PET_VIEW), which repaints the whole view. Calling it
+            // here made every browser repaint in full on every tick, even a
+            // page that never changes, and made every dirty rectangle the
+            // whole frame. An app that wants a repaint sooner (say, after
+            // input) still calls RequestRepaint() itself.
+            if (LLGetInitOptions().externalBeginFrameEnabled)
+            {
+                slot.mBrowser->RequestRepaint();
+            }
         }
     }
 }

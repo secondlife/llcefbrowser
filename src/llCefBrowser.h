@@ -289,6 +289,12 @@ class llCefBrowser : public CefClient,
                               const CefString& suggestedName,
                               CefRefPtr<CefBeforeDownloadCallback> callback) override;
 
+        // See llCefBrowserManager::SetOnDownloadUpdatedCallback. Reports state
+        // changes only (tracked per download id in mDownloads), not every
+        // progress update CEF sends.
+        void OnDownloadUpdated(CefRefPtr<CefBrowser> browser, CefRefPtr<CefDownloadItem> downloadItem,
+                               CefRefPtr<CefDownloadItemCallback> callback) override;
+
         // --- CefJSDialogHandler ---
         // See llCefBrowserManager::SetOnJSDialogCallback. Unlike OnFileDialog,
         // this never takes over rendering a custom dialog - always returns
@@ -321,13 +327,28 @@ class llCefBrowser : public CefClient,
                            bool* no_javascript_access) override;
 
         // --- CefRequestHandler ---
+        // A crashed or killed renderer leaves a windowless browser showing its
+        // last frame forever (there is no sad-tab page in OSR mode, and nothing
+        // else restarts the renderer). Reloads the page after a short delay
+        // instead, waiting longer each time if it keeps crashing - see
+        // ReloadAfterRendererCrash(). Also cancels the message router's pending
+        // queries for the browser and fires
+        // llCefBrowserManager::SetOnRenderProcessTerminatedCallback.
+        void OnRenderProcessTerminated(CefRefPtr<CefBrowser> browser, TerminationStatus status,
+                                       int error_code, const CefString& error_string) override;
+
+        // Called from the delayed task OnRenderProcessTerminated() posts.
+        // Public for the same reason as TriggerBeginFrame().
+        void ReloadAfterRendererCrash();
+
         // Lets the message router cancel any pending JS queries for a frame
         // that's navigating away, and - see
         // llCefBrowserManager::SetOnCustomSchemeURLCallback - intercepts
         // navigation to a small, hardcoded set of recognized non-http(s) URL
         // schemes (e.g. "secondlife://"), firing that callback and returning
         // true (stop following the link) instead of letting CEF attempt to
-        // load it.
+        // load it. Every other main-frame navigation is reported through
+        // llCefBrowserManager::SetOnBeforeBrowseCallback and allowed.
         bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame,
                             CefRefPtr<CefRequest> request, bool userGesture,
                             bool isRedirect) override;
@@ -339,11 +360,19 @@ class llCefBrowser : public CefClient,
         // real human to type credentials, which can't happen inline on CEF's
         // IO thread, so the CefAuthCallback is held in mPendingAuthRequests
         // until a later RespondToAuthRequest() call (from the app's own
-        // thread) resolves it.
+        // thread) resolves it. The app's callback itself is posted to the UI
+        // thread rather than called here - see the definition.
         bool GetAuthCredentials(CefRefPtr<CefBrowser> browser, const CefString& originUrl,
                                 bool isProxy, const CefString& host, int port,
                                 const CefString& realm, const CefString& scheme,
                                 CefRefPtr<CefAuthCallback> callback) override;
+
+        // Invoked on the UI thread by the task GetAuthCredentials() posts: calls
+        // the app's auth-request callback, or cancels the request if the browser
+        // has been closed or the callback unregistered in the meantime. Public
+        // for the same reason as TriggerBeginFrame().
+        void DispatchAuthRequest(int64_t requestId, const std::string& originUrl, const std::string& host,
+                                 int port, const std::string& realm, const std::string& scheme, bool isProxy);
 
         // See llCefBrowserManager::RespondToAuthRequest.
         void RespondToAuthRequest(int64_t requestId, bool proceed, const std::string& username,
@@ -391,11 +420,23 @@ class llCefBrowser : public CefClient,
         // pacing correctly.
         void RequestRepaint();
 
-        // Mirrors cefclient's OsrRenderHandlerWin::TriggerBeginFrame() exactly
-        // (see that method's own comment in llCefBrowser.cpp for the real
-        // reason this exists). lastTime/delayUs are in the same units
-        // cefclient uses (microseconds), just via std::chrono instead of raw
-        // uint64_t/float, to directly test whether CEF-task-queue-scheduled
+        // See llCefBrowserManager::SetRepaintRate(). Restarts a running begin-frame
+        // loop at the new rate right away, so a raised rate takes effect at once
+        // rather than after one more interval at the old one.
+        void SetRepaintRate(int fps);
+
+        // See llCefBrowserManager::SetHidden(). Passed to CefBrowserHost::WasHidden()
+        // only when the state actually changes. While hidden, RequestRepaint() does
+        // nothing and a running begin-frame loop stops at its next turn; unhiding
+        // asks for a repaint straight away (and restarts the loop). Remembered if the
+        // CefBrowser doesn't exist yet and applied in OnAfterCreated().
+        void SetHidden(bool hidden);
+
+        // Mirrors cefclient's OsrRenderHandlerWin::TriggerBeginFrame() (see
+        // that method's own comment in llCefBrowser.cpp for the real reason
+        // this exists), except that frames are scheduled against a fixed
+        // timeline (mNextBeginFrameTime). delayUs is in the same units
+        // cefclient uses (microseconds), to directly test whether CEF-task-queue-scheduled
         // timing (vs. an external caller polling wall-clock time) is itself
         // the thing that makes SendExternalBeginFrame()-driven hit-testing
         // work correctly in cefclient's own OSR+EBF sample but not here.
@@ -404,7 +445,9 @@ class llCefBrowser : public CefClient,
         // meant to be called from this same .cpp's own CefTask helpers
         // (BeginFrameTimerTask here) -- llCefBrowser.h is itself an internal
         // header, not part of this library's external API surface.
-        void TriggerBeginFrame(std::chrono::steady_clock::time_point lastTime, double delayUs);
+        // generation: mBeginFrameGeneration when the loop was started -- a loop
+        // superseded by SetRepaintRate() restarting it stops at its next turn.
+        void TriggerBeginFrame(double delayUs, unsigned int generation);
 
         int GetWidth() const {
             return mWidth;
@@ -428,9 +471,10 @@ class llCefBrowser : public CefClient,
         // the timeout, this re-issues the resize request.
         void CheckResizeWatchdog();
 
-        // Pulls the newest frame if one has arrived since the last call.
-        bool CopyLatestFrame(std::vector<uint8_t>& dst, int& w, int& h) {
-            return mPixels.CopyLatest(dst, w, h);
+        // Pulls the newest frame if one has arrived since the last call - see
+        // llCefBrowserManager::CopyLatestFrame for what dirty reports.
+        bool CopyLatestFrame(std::vector<uint8_t>& dst, int& w, int& h, llCefRect* dirty) {
+            return mPixels.CopyLatest(dst, w, h, dirty);
         }
 
         // Navigation transport controls - see llCefBrowserManager's methods
@@ -676,6 +720,21 @@ class llCefBrowser : public CefClient,
             mOnBeforeUnload = std::move(callback);
         }
 
+        // See llCefBrowserManager::SetOnDownloadUpdatedCallback.
+        void SetOnDownloadUpdatedCallback(std::function<void(const std::string&, llCefDownloadState)> callback) {
+            mOnDownloadUpdated = std::move(callback);
+        }
+
+        // See llCefBrowserManager::SetOnBeforeBrowseCallback.
+        void SetOnBeforeBrowseCallback(std::function<void(const std::string&, bool, bool)> callback) {
+            mOnBeforeBrowse = std::move(callback);
+        }
+
+        // See llCefBrowserManager::SetOnRenderProcessTerminatedCallback.
+        void SetOnRenderProcessTerminatedCallback(std::function<void(int, int)> callback) {
+            mOnRenderProcessTerminated = std::move(callback);
+        }
+
         // No-ops if the underlying CefBrowser doesn't exist yet (async creation
         // still in flight) - same "silently drop until ready" convention as the
         // rest of this class's setters.
@@ -718,6 +777,13 @@ class llCefBrowser : public CefClient,
 
         bool mCloseRequested = false;
 
+        // Renderer crash recovery - see OnRenderProcessTerminated(). The delay
+        // doubles with each crash that follows the previous one within
+        // kRendererCrashResetSeconds, up to kRendererCrashMaxDelaySeconds.
+        int mRendererCrashCount = 0;
+        std::chrono::steady_clock::time_point mLastRendererCrash;
+        bool mRendererReloadPending = false;
+
         // See OnAfterCreated()'s own comment -- loaded there as a follow-up
         // LoadURL(), then cleared so it's a strictly one-shot initial
         // navigation.
@@ -745,6 +811,23 @@ class llCefBrowser : public CefClient,
         // replica of cefclient's precisely CEF-task-queue-scheduled timing,
         // instead of an external caller polling elapsed wall-clock time).
         bool mBeginFramePending = false;
+
+        // When the begin-frame loop's next frame is due. Reset (epoch) when the
+        // loop starts, so its first frame is sent at once. See TriggerBeginFrame().
+        std::chrono::steady_clock::time_point mNextBeginFrameTime;
+
+        // Frames per second RequestRepaint() drives this browser at -- see
+        // SetRepaintRate(). kDefaultRepaintFps unless the app lowers it.
+        static constexpr int kDefaultRepaintFps = 60;
+        int mRepaintFps = kDefaultRepaintFps;
+
+        // Bumped each time SetRepaintRate() restarts the begin-frame loop, so the
+        // superseded loop's already-posted task stops instead of running on next to
+        // the new one.
+        unsigned int mBeginFrameGeneration = 0;
+
+        // See SetHidden(). Browsers start visible.
+        bool mHidden = false;
 
         // Bitmask of CEF EVENTFLAG_*_MOUSE_BUTTON values for buttons currently
         // held down, updated by SendMouseClickEvent and stamped onto every
@@ -783,11 +866,18 @@ class llCefBrowser : public CefClient,
         int mPopupWidth = 0;
         int mPopupHeight = 0;
 
+        // Where CompositePopup() last drew the popup (clipped to the view), so
+        // the area it leaves when it moves, shrinks or closes is reported as
+        // changed too. Empty when no popup is drawn in the last frame written.
+        llCefRect mLastPopupRect;
+
         // Composites mPopupBuffer onto a copy of mViewBuffer at
         // (mPopupX, mPopupY) and writes the result to mPixels. Called after
         // whichever of the two buffers just changed, as long as the popup is
         // currently shown.
-        void CompositePopup();
+        // viewChanged: the part of mViewBuffer that changed since the last
+        // frame written (empty for a popup-only update), or nullptr if unknown.
+        void CompositePopup(const llCefRect* viewChanged);
 
         // Null if the underlying CefBrowser doesn't exist yet or there's no
         // currently focused frame - used by the edit commands above.
@@ -813,7 +903,8 @@ class llCefBrowser : public CefClient,
         // notifies the same way without duplicating the "fire it" logic at
         // each call site.
         std::function<void()> mOnPageChanged;
-        void WriteFrame(const void* buffer, int w, int h);
+        // changed: see llCefBrowserPixelBuffer::Write().
+        void WriteFrame(const void* buffer, int w, int h, const llCefRect* changed);
 
         std::function<void(llCefCursorType)> mOnCursorChanged;
         std::function<void(const std::string&)> mOnAddressChange;
@@ -880,6 +971,20 @@ class llCefBrowser : public CefClient,
 
         std::function<bool(const std::string&, llCefJSDialogType, const std::string&, const std::string&)> mOnJSDialog;
         std::function<bool(const std::string&, bool)> mOnBeforeUnload;
+        // (fullPath, state) - see llCefBrowserManager::SetOnDownloadUpdatedCallback.
+        std::function<void(const std::string&, llCefDownloadState)> mOnDownloadUpdated;
+
+        // Last state and path reported for each download, keyed by CefDownloadItem::GetId() - see OnDownloadUpdated().
+        struct DownloadInfo
+        {
+            llCefDownloadState state;
+            std::string fullPath;
+        };
+        std::unordered_map<uint32_t, DownloadInfo> mDownloads;
+        // (url, userGesture, isRedirect) - see llCefBrowserManager::SetOnBeforeBrowseCallback.
+        std::function<void(const std::string&, bool, bool)> mOnBeforeBrowse;
+        // (status, errorCode) - see llCefBrowserManager::SetOnRenderProcessTerminatedCallback.
+        std::function<void(int, int)> mOnRenderProcessTerminated;
 
         IMPLEMENT_REFCOUNTING(llCefBrowser);
         DISALLOW_COPY_AND_ASSIGN(llCefBrowser);
