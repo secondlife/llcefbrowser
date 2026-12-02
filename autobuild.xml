@@ -19,11 +19,11 @@
             <key>archive</key>
             <map>
               <key>hash</key>
-              <string>61b014cace27a2042d2cfaaefc10ccd2cd65b5ab</string>
+              <string>d754eacb5a5d7966306c359f7af211103fc247d1</string>
               <key>hash_algorithm</key>
               <string>sha1</string>
               <key>url</key>
-              <string>https://automated-builds-secondlife-com.s3.us-east-1.amazonaws.com/gh/secondlife/cef/cef_bin-156.0.14_g4fa4ab5_chromium-156.0.8078.48-windows64-262971436.tar.zst</string>
+              <string>https://automated-builds-secondlife-com.s3.us-east-1.amazonaws.com/gh/secondlife/cef/cef_bin-158.0.3_g8c29be2_chromium-158.0.8127.18-windows64-263272258.tar.zst</string>
             </map>
             <key>name</key>
             <string>windows64</string>
@@ -33,11 +33,11 @@
             <key>archive</key>
             <map>
               <key>hash</key>
-              <string>0f5787ccf6775567e08677485e52d09f7fcb1cd3</string>
+              <string>b73557119dc2069a504dcb04ec6ce87473cc52db</string>
               <key>hash_algorithm</key>
               <string>sha1</string>
               <key>url</key>
-              <string>https://automated-builds-secondlife-com.s3.us-east-1.amazonaws.com/gh/secondlife/cef/cef_bin-156.0.14_g4fa4ab5_chromium-156.0.8078.48-darwin64-262971438.tar.zst</string>
+              <string>https://automated-builds-secondlife-com.s3.us-east-1.amazonaws.com/gh/secondlife/cef/cef_bin-158.0.3_g8c29be2_chromium-158.0.8127.18-darwin64-263272251.tar.zst</string>
             </map>
             <key>name</key>
             <string>darwin64</string>
@@ -47,18 +47,18 @@
             <key>archive</key>
             <map>
               <key>hash</key>
-              <string>b432b9cf4fb501a0bc3583cff1ffc96a20b3bd12</string>
+              <string>d3b6832b4dc22b999285d541cb16bc3dfaa90ee7</string>
               <key>hash_algorithm</key>
               <string>sha1</string>
               <key>url</key>
-              <string>https://automated-builds-secondlife-com.s3.us-east-1.amazonaws.com/gh/secondlife/cef/cef_bin-156.0.14_g4fa4ab5_chromium-156.0.8078.48-linux64-262971644.tar.zst</string>
+              <string>https://automated-builds-secondlife-com.s3.us-east-1.amazonaws.com/gh/secondlife/cef/cef_bin-158.0.3_g8c29be2_chromium-158.0.8127.18-linux64-263272248.tar.zst</string>
             </map>
             <key>name</key>
             <string>linux64</string>
           </map>
         </map>
         <key>version</key>
-        <string>cef_bin-156.0.14_g4fa4ab5_chromium-156.0.8078.48</string>
+        <string>cef_bin-158.0.3_g8c29be2_chromium-158.0.8127.18</string>
       </map>
     </map>
     <key>package_description</key>
