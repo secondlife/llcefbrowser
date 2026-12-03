@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iostream>
 
 #if defined(WIN32)
 #include <windows.h>
@@ -1086,6 +1087,11 @@ void llCefBrowser::OnLoadStart(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame
     // CEF resets zoom on every navigation - undo that by reapplying
     // whatever was last requested via SetPageZoom() (1.0/100% by default,
     // a no-op) right as the new page starts loading.
+    // Temporary diagnostic for the QA-reported login-page giant-zoom bug --
+    // tagged "EmbeddedZoom" so it's easy to find in the Media Monitor panel
+    // (this process's stdout/stderr, not secondlife.log).
+    std::cerr << "EmbeddedZoom OnLoadStart: requested=" << mRequestedPageZoom
+              << " cef-zoom-before=" << mCefBrowser->GetHost()->GetZoomLevel() << std::endl;
     ApplyPageZoom();
 
     if (mOnLoadStart)
@@ -1121,6 +1127,13 @@ void llCefBrowser::ApplyPageZoom()
     if (std::fabs(mCefBrowser->GetHost()->GetZoomLevel() - cefZoomLevel) > 0.001)
     {
         mCefBrowser->GetHost()->SetZoomLevel(cefZoomLevel);
+        // Temporary diagnostic, see OnLoadStart's matching log line -- reads
+        // the level straight back from CEF rather than trusting the value we
+        // just sent it, to find out whether CEF itself retained/applied
+        // something other than what was requested.
+        std::cerr << "EmbeddedZoom ApplyPageZoom: requested=" << mRequestedPageZoom
+                  << " computed-level=" << cefZoomLevel
+                  << " cef-zoom-after=" << mCefBrowser->GetHost()->GetZoomLevel() << std::endl;
     }
 }
 
