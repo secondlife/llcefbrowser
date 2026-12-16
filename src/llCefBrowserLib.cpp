@@ -35,6 +35,9 @@
 #include "include/cef_render_process_handler.h"
 #include "include/cef_v8.h"
 #include "include/wrapper/cef_message_router.h"
+#if defined(__APPLE__)
+#include "include/cef_browser_process_handler.h" // LLBrowserProcessHandler below
+#endif
 
 #if defined(WIN32)
 #include <windows.h>
@@ -252,6 +255,39 @@ namespace {
             IMPLEMENT_REFCOUNTING(LLRenderProcessHandler);
     };
 
+#if defined(__APPLE__)
+    // See settings.external_message_pump below (Initialize()) for why this exists only on
+    // macOS -- the 2026-12-16 QA frame-consistency investigation found DoMessageLoopWork()
+    // costing a consistent ~12ms/call there (vs. sub-ms on Windows at the same live-instance
+    // count) because CEF's *default* (non-external-pump) UI message pump on macOS integrates
+    // with Cocoa's own native, blocking -[NSApplication run] event loop -- confirmed via a
+    // live `sample` capture showing the main thread spending ~72% of its time blocked in
+    // mach_msg, inside -[NSApplication nextEventMatchingMask:untilDate:inMode:dequeue:] ->
+    // _CFRunLoopRunSpecificWithOptions -> __CFRunLoopServiceMachPort. external_message_pump
+    // switches CEF onto a lightweight internal pump instead (bounded, no native-run-loop
+    // integration) -- see CefSettings.external_message_pump's own doc comment for why this
+    // combination (an existing app loop driving CefDoMessageLoopWork() directly, same as
+    // this process already does) is exactly its intended use case.
+    //
+    // This override is deliberately a no-op: the contract only asks that a
+    // CefDoMessageLoopWork() call happen by around the requested delay, not that it happen
+    // at exactly that time, and llcefproducer's own main loop already calls
+    // DoMessageLoopWork() on every ~1ms tick regardless, for its own unrelated IPC/heartbeat/
+    // repaint-check reasons -- comfortably within any delay CEF would ever request. Honouring
+    // the specific delay (e.g. via a CFRunLoopTimer) would need restructuring that loop's own
+    // scheduling, for no measurable benefit here given it already polls far more often than
+    // needed; just providing a handler (CefApp::GetBrowserProcessHandler() otherwise returns
+    // nullptr) is enough to switch CEF onto the cheap pump.
+    class LLBrowserProcessHandler : public CefBrowserProcessHandler
+    {
+        public:
+            void OnScheduleMessagePumpWork(int64_t delay_ms) override {}
+
+        private:
+            IMPLEMENT_REFCOUNTING(LLBrowserProcessHandler);
+    };
+#endif
+
     // Shared by both ExecuteSubProcess() (renderer/GPU/utility processes) and
     // Initialize() (main browser process) - CEF only ever calls
     // GetRenderProcessHandler() in a process where it's meaningful.
@@ -265,6 +301,19 @@ namespace {
                 }
                 return mRenderProcessHandler;
             }
+
+#if defined(__APPLE__)
+            // Only meaningful in the main browser process (same as
+            // GetRenderProcessHandler() only mattering in a renderer process) -- see
+            // LLBrowserProcessHandler above.
+            CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override {
+                if (! mBrowserProcessHandler)
+                {
+                    mBrowserProcessHandler = new LLBrowserProcessHandler();
+                }
+                return mBrowserProcessHandler;
+            }
+#endif
 
             void OnBeforeCommandLineProcessing(const CefString & processType,
                                                CefRefPtr<CefCommandLine> commandLine) override {
@@ -442,6 +491,9 @@ namespace {
 
         private:
             CefRefPtr<CefRenderProcessHandler> mRenderProcessHandler;
+#if defined(__APPLE__)
+            CefRefPtr<CefBrowserProcessHandler> mBrowserProcessHandler;
+#endif
             IMPLEMENT_REFCOUNTING(LLDefaultApp);
     };
 
@@ -496,6 +548,10 @@ namespace llCefBrowserLib {
         CefSettings settings;
         settings.windowless_rendering_enabled = true;
         settings.multi_threaded_message_loop = false;  // single-threaded pump model
+#if defined(__APPLE__)
+        // See LLBrowserProcessHandler's own comment, above, for why this is macOS-only.
+        settings.external_message_pump = true;
+#endif
         settings.no_sandbox = options.noSandbox;
         settings.command_line_args_disabled = options.commandLineArgsDisabled;
 
