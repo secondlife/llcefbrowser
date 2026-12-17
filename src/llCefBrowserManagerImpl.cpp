@@ -515,6 +515,14 @@ void llCefBrowserManagerImpl::SetPageZoom(llCefBrowserHandle handle, float zoomL
     }
 }
 
+void llCefBrowserManagerImpl::SetRenderScale(llCefBrowserHandle handle, float scale)
+{
+    if (llCefBrowser* b = Get(handle))
+    {
+        b->SetRenderScale(scale);
+    }
+}
+
 void llCefBrowserManagerImpl::SetCookie(const std::string& url, const std::string& name, const std::string& value,
                                         const std::string& domain, const std::string& path, bool httpOnly, bool secure,
                                         std::function<void(bool)> callback, bool alsoPrimContext)

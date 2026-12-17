@@ -176,16 +176,15 @@ void llCefBrowser::GetViewRect(CefRefPtr<CefBrowser> browser, CefRect& rect)
 bool llCefBrowser::GetScreenInfo(CefRefPtr<CefBrowser> browser, CefScreenInfo& screen_info)
 {
     CEF_REQUIRE_UI_THREAD();
-    // Without this, CEF falls back to querying the OS's own display DPI for
-    // device_scale_factor. GetViewRect() below already reports the exact
-    // pixel size the caller wants OnPaint() to deliver (any app-level UI
-    // scale is already baked into mWidth/mHeight by the time it gets here) -
-    // on any machine where the OS's own scale isn't exactly 1.0, CEF would
-    // otherwise deliver OnPaint buffers at mWidth/mHeight * that OS scale,
-    // which never matches CheckResizeWatchdog()'s mPendingWidth/mPendingHeight,
-    // so the resize confirmation is missed and it retries forever - a
-    // permanent, visible flicker every 500ms.
-    screen_info.device_scale_factor = 1.0f;
+    // Without an explicit value here, CEF falls back to querying the OS's own
+    // display DPI for device_scale_factor, which this app has no use for (see
+    // mRenderScale's own comment) and which SetSize()/CheckResizeWatchdog()'s
+    // mPendingWidth/mPendingHeight math below already accounts for instead -
+    // on any machine where the OS's own scale isn't exactly 1.0, falling back
+    // to it would make CEF deliver OnPaint buffers at a size that never
+    // matches what was asked for, so the resize confirmation is missed and it
+    // retries forever - a permanent, visible flicker every 500ms.
+    screen_info.device_scale_factor = mRenderScale;
     screen_info.rect = CefRect(0, 0, mWidth > 0 ? mWidth : 1, mHeight > 0 ? mHeight : 1);
     screen_info.available_rect = screen_info.rect;
     return true;
@@ -1847,8 +1846,14 @@ void llCefBrowser::SetSize(int w, int h, bool clearImmediately)
     h = std::max(h, 1);
     mWidth = w;
     mHeight = h;
-    mPendingWidth = w;
-    mPendingHeight = h;
+    // The physical pixels OnPaint will actually deliver -- mWidth/mHeight is
+    // the DIP viewport (GetViewRect()), scaled by mRenderScale (GetScreenInfo())
+    // to get the real backing-store size CEF renders. Equal to w/h themselves
+    // whenever mRenderScale is still its 1.0 default.
+    const int pendingPixelWidth = std::max(1, (int)std::lround(w * (double)mRenderScale));
+    const int pendingPixelHeight = std::max(1, (int)std::lround(h * (double)mRenderScale));
+    mPendingWidth = pendingPixelWidth;
+    mPendingHeight = pendingPixelHeight;
     mResizeRequestedAt = std::chrono::steady_clock::now();
     if (clearImmediately)
     {
@@ -1857,7 +1862,7 @@ void llCefBrowser::SetSize(int w, int h, bool clearImmediately)
         // dimensions. Trade-off: this is what shows up as a black flash
         // until CEF's real repaint lands, since it happens on every call
         // regardless of how soon that repaint arrives.
-        mPixels.ResetForResize(w, h);
+        mPixels.ResetForResize(pendingPixelWidth, pendingPixelHeight);
     }
     // Otherwise: mWidth/mHeight are updated for GetViewRect, but the pixel
     // buffer is left untouched - CopyLatestFrame() keeps returning the old
@@ -1881,6 +1886,41 @@ void llCefBrowser::SetSize(int w, int h, bool clearImmediately)
         // land first. browser is captured by the task (CefRefPtr) so it
         // stays alive until Execute() runs even if the browser starts
         // closing in the meantime.
+        CefPostTask(TID_UI, new InvalidateTask(browser));
+    }
+}
+
+void llCefBrowser::SetRenderScale(float scale)
+{
+    // Downscale only -- this exists to cut rendering cost for low-priority
+    // media, not to upscale/sharpen anything above the page's own 1:1
+    // rendering. See mRenderScale's own comment for what this does and why
+    // (distinct from both the DIP viewport in mWidth/mHeight, which this
+    // never touches, and from mRequestedPageZoom/SetPageZoom, the page's own
+    // content zoom).
+    scale = std::clamp(scale, 0.25f, 1.0f);
+    if (scale == mRenderScale)
+    {
+        return;
+    }
+    mRenderScale = scale;
+
+    // Same resize-confirmation bookkeeping as SetSize() -- changing the scale
+    // changes the physical pixel size CEF is expected to deliver via OnPaint
+    // just as much as an actual resize would, even though mWidth/mHeight (and
+    // so the DIP viewport GetViewRect() reports) are untouched.
+    const int pendingPixelWidth = std::max(1, (int)std::lround(mWidth * (double)mRenderScale));
+    const int pendingPixelHeight = std::max(1, (int)std::lround(mHeight * (double)mRenderScale));
+    mPendingWidth = pendingPixelWidth;
+    mPendingHeight = pendingPixelHeight;
+    mResizeRequestedAt = std::chrono::steady_clock::now();
+
+    if (mCefBrowser)
+    {
+        // Same WasResized()+deferred-Invalidate() dance as SetSize(), and for
+        // the same reason -- see that call's own comment.
+        CefRefPtr<CefBrowser> browser = mCefBrowser;
+        browser->GetHost()->WasResized();
         CefPostTask(TID_UI, new InvalidateTask(browser));
     }
 }
