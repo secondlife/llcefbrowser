@@ -568,6 +568,9 @@ class llCefBrowser : public CefClient,
             }
         }
 
+        // See llCefBrowserManager::SetRenderScale.
+        void SetRenderScale(float scale);
+
         // See llCefBrowserManager::SetPageZoom.
         void SetPageZoom(float zoomLevel) {
             mRequestedPageZoom = std::clamp(zoomLevel, 0.25f, 4.0f);
@@ -766,6 +769,14 @@ class llCefBrowser : public CefClient,
         llCefBrowserPixelBuffer mPixels;
         int mWidth;
         int mHeight;
+
+        // See SetRenderScale/GetScreenInfo -- CEF's own device_scale_factor,
+        // distinct from mWidth/mHeight (the CSS/DIP viewport the page itself
+        // measures, which this never touches) and from mRequestedPageZoom
+        // (the page's own content zoom). 1.0 is the default (one CEF pixel
+        // per DIP); below 1.0 asks CEF to actually rasterize fewer physical
+        // pixels for the same unchanged DIP viewport.
+        float mRenderScale = 1.0f;
 
         // Set once at construction from llCefBrowserManager::CreateBrowser's own isUI
         // param - true for a 2D UI floater (web_content, search, profile, etc.), false

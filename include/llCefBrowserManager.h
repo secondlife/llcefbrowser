@@ -229,6 +229,18 @@ class llCefBrowserManager {
         // again yourself each time.
         void SetPageZoom(llCefBrowserHandle handle, float zoomLevel);
 
+        // Renders at a lower device-scale-factor than the browser's own CSS/DIP
+        // viewport (clamped to [0.25, 1.0] -- downscale only), cutting the actual
+        // pixel count CEF rasterizes/delivers via OnPaint without changing
+        // anything the page itself measures: innerWidth, clientWidth, media
+        // queries, and any container-size-driven content (video/map/canvas)
+        // all see exactly the same viewport as at scale 1.0. Intended for
+        // reducing render cost for low-priority/off-screen media gracefully --
+        // unlike resizing the viewport itself (ResizeBrowser) or SetPageZoom,
+        // which both change what the page sees and can make it redraw
+        // completely different content. 1.0 (the default) is a no-op.
+        void SetRenderScale(llCefBrowserHandle handle, float scale);
+
         // Cookies belong to a context's cookie store specifically (see the
         // constructor's uiCachePath/primCachePath and CreateBrowser's isUI)
         // rather than to any individual browser, so these don't take a

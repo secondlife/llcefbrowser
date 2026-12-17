@@ -97,6 +97,7 @@ class llCefBrowserManagerImpl {
         void SelectAll(llCefBrowserHandle handle);
 
         void SetPageZoom(llCefBrowserHandle handle, float zoomLevel);
+        void SetRenderScale(llCefBrowserHandle handle, float scale);
 
         // Always targets the UI context. If alsoPrimContext is also true, the same
         // cookie is additionally (best-effort, no separate reporting) mirrored into
